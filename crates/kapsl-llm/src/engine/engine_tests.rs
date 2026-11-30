@@ -578,6 +578,46 @@ mod tests {
     }
 
     #[test]
+    fn requests_past_the_tensorrt_profile_are_refused_before_they_run() {
+        let (_request_tx, request_rx) = mpsc::channel(1);
+        let mut engine = LLMEngine::new(
+            SchedulerConfig {
+                max_num_batched_tokens: 16,
+                max_num_seqs: 1,
+                max_paddings: 0,
+            },
+            16,
+            1,
+            request_rx,
+            Arc::new(Mutex::new(LLMMetrics::default())),
+            Some("tensorrt".to_string()),
+            Some(0),
+            None,
+            true,
+        );
+        // no derived profile (CPU, CUDA, or verbatim shapes): nothing is checked
+        assert!(engine
+            .check_trt_profile_fit(0, 1_000_000, 1_000_000)
+            .is_ok());
+        engine.trt_profile_max_seq = Some(1024);
+        assert!(engine.check_trt_profile_fit(0, 8, 8).is_ok());
+        let error = engine.check_trt_profile_fit(0, 1088, 4).unwrap_err();
+        assert!(
+            matches!(error, EngineError::InvalidInput { .. }),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("prompt is 1088 tokens; this model's TensorRT profile allows up to 1024")
+                && text.contains("metadata.llm.tensorrt.max_sequence_length")
+                && text.contains("KAPSL_TRT_PROFILE_MAX_SEQ"),
+            "{text}"
+        );
+        assert!(engine.check_trt_profile_fit(0, 1000, 100).is_err());
+        assert!(engine.check_trt_profile_fit(900, 100, 50).is_err());
+    }
+
+    #[test]
     fn device_kv_contract_requires_paired_past_and_present_tensors() {
         let (_request_tx, request_rx) = mpsc::channel(1);
         let mut engine = LLMEngine::new(

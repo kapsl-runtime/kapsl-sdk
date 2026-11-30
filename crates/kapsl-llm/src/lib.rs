@@ -45,6 +45,8 @@ pub mod rag;
 pub mod scheduler;
 #[path = "scheduling/sequence.rs"]
 pub mod sequence;
+#[path = "engine/trt_profile.rs"]
+pub mod trt_profile;
 #[path = "cache/turboquant.rs"]
 pub mod turboquant;
 
