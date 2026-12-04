@@ -76,6 +76,9 @@ pub struct OnnxRuntimeTuning {
     pub bucket_dim_granularity: Option<usize>,
     pub bucket_max_dims: Option<usize>,
     pub peak_concurrency_hint: Option<u32>,
+    /// Intra-op threads of each ONNX Runtime session. A backend opens up to
+    /// `peak_concurrency_hint` sessions, each with a thread pool of its own.
+    pub intra_op_threads: Option<usize>,
 }
 
 /// Error for a declared-but-unimplemented engine cell (e.g. ONNX classification).
@@ -317,6 +320,9 @@ impl BackendFactory {
         }
         if let Some(v) = tuning.peak_concurrency_hint {
             builder = builder.with_peak_concurrency_hint(v);
+        }
+        if let Some(v) = tuning.intra_op_threads {
+            builder = builder.with_intra_op_threads(v);
         }
         builder
     }

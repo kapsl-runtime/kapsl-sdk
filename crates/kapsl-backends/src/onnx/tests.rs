@@ -449,6 +449,23 @@ mod tests {
     }
 
     #[test]
+    fn intra_op_threads_are_unset_unless_requested() {
+        // The builder also reads `KAPSL_ORT_INTRA_OP_THREADS`, so start from a
+        // builder with the value cleared instead of depending on the
+        // environment of the test run.
+        let mut builder = OnnxBackend::builder();
+        builder.intra_op_threads = None;
+        assert_eq!(builder.build().intra_op_threads, None);
+
+        let backend = OnnxBackend::builder().with_intra_op_threads(6).build();
+        assert_eq!(backend.intra_op_threads, Some(6));
+
+        // Zero would hand the choice back to ONNX Runtime.
+        let backend = OnnxBackend::builder().with_intra_op_threads(0).build();
+        assert_eq!(backend.intra_op_threads, Some(1));
+    }
+
+    #[test]
     fn test_peak_concurrency_hint_controls_session_pool_size() {
         let backend = OnnxBackend::builder().with_peak_concurrency_hint(8).build();
 
