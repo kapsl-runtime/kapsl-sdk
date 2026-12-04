@@ -3,8 +3,9 @@ mod tests {
     use super::super::{
         build_kv_array_f16, build_kv_array_f32_from_f16, configure_adapter_session,
         device_kv_sequence_len, empty_kv_shape, empty_kv_shape_with_seq_len, infer_kv_layout,
-        normalize_metadata_safe_load_setting, parse_safe_load_env_setting, parse_safe_load_setting,
-        resolve_prepend_bos_token_id, tokenizer_add_bos_token, tokenizer_declared_bos_token_id,
+        normalize_metadata_safe_load_setting, parse_host_intra_op_threads,
+        parse_safe_load_env_setting, parse_safe_load_setting, resolve_prepend_bos_token_id,
+        tokenizer_add_bos_token, tokenizer_declared_bos_token_id,
         validate_scoped_device_provider_with, KvCacheMode, KvLayout, LLMEngine, LLMMetrics,
         SafeLoadSetting, SamplingParams, SchedulerConfig, SequenceGroup,
     };
@@ -367,6 +368,15 @@ mod tests {
             Some(SafeLoadSetting::ForceOff)
         );
         assert_eq!(parse_safe_load_setting(&json!("maybe")), None);
+    }
+
+    #[test]
+    fn host_intra_op_threads_need_a_positive_count() {
+        for unset in [None, Some(""), Some("0"), Some("-1"), Some("auto")] {
+            assert_eq!(parse_host_intra_op_threads(unset), None, "{unset:?}");
+        }
+        assert_eq!(parse_host_intra_op_threads(Some("8")), Some(8));
+        assert_eq!(parse_host_intra_op_threads(Some(" 2 ")), Some(2));
     }
 
     #[test]

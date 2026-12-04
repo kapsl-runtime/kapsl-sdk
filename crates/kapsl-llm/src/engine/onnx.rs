@@ -234,6 +234,15 @@ fn parse_safe_load_setting(value: &serde_json::Value) -> Option<SafeLoadSetting>
     }
 }
 
+/// Intra-op threads the host gives each ONNX Runtime session, as
+/// `KAPSL_ORT_INTRA_OP_THREADS` states them. A package that sets
+/// `hardware_requirements.intra_op_threads` keeps its own value.
+fn parse_host_intra_op_threads(value: Option<&str>) -> Option<usize> {
+    value
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|threads| *threads > 0)
+}
+
 fn parse_safe_load_env_setting(value: &str) -> Option<SafeLoadSetting> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "on" | "yes" => Some(SafeLoadSetting::ForceOn),
@@ -1900,7 +1909,9 @@ impl LLMEngine {
         let mut preferred_provider: Option<String> = None;
         let mut preferred_device_id: i32 = 0;
         let mut optimization_level: GraphOptimizationLevel = GraphOptimizationLevel::Level2;
-        let mut preferred_intra_threads: Option<usize> = None;
+        let mut preferred_intra_threads: Option<usize> = parse_host_intra_op_threads(
+            std::env::var("KAPSL_ORT_INTRA_OP_THREADS").ok().as_deref(),
+        );
         let mut kv_cache_config = KvCacheConfig::default();
         let mut pipeline_stage_files: Vec<String> = Vec::new();
         // Manifest hints for model architecture — used as fallbacks when ONNX / config.json
