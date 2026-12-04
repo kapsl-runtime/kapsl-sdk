@@ -1,6 +1,6 @@
 [package]
 name = "kapsl-llm"
-version = "0.3.11"
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,10 +9,10 @@ description = "Large language model inference with GGUF and ONNX backend support
 readme = "README.md"
 
 [dependencies]
-kapsl-core = { version = "0.3.0", path = "../kapsl-core" }
+kapsl-core = { version = "0.4.0", path = "../kapsl-core" }
 kapsl-engine-api = { version = "0.3.0", path = "../kapsl-engine-api" }
 kapsl-kv-abi = { version = "0.6.0", path = "../kapsl-kv-abi" }
-kapsl-loader = { version = "0.3.1", path = "../kapsl-loader", optional = true }
+kapsl-loader = { version = "0.3.2", path = "../kapsl-loader", optional = true }
 tokio = { version = "1.32", features = ["full"] }
 uuid = { version = "1.4", features = ["v4"] }
 thiserror = "1.0"
@@ -66,7 +66,7 @@ onnx-cuda-pool = ["onnx-cuda", "kapsl-hal/cuda"]
 
 [target.'cfg(target_os = "macos")'.dependencies.llama-cpp-2]
 package = "kapsl-llama-cpp-2"
-version = "=0.1.146-kapsl.2"
+version = "=0.1.146-kapsl.3"
 optional = true
 features = ["metal"]
 
@@ -77,7 +77,7 @@ optional = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies.llama-cpp-2]
 package = "kapsl-llama-cpp-2"
-version = "=0.1.146-kapsl.2"
+version = "=0.1.146-kapsl.3"
 optional = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies.llama-cpp-sys-2]

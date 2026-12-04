@@ -1895,7 +1895,7 @@ version = "0.2.1"
 
 [[package]]
 name = "kapsl-backends"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "fs2",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llama-cpp-2"
-version = "0.1.146-kapsl.2"
+version = "0.1.146-kapsl.3"
 dependencies = [
  "encoding_rs",
  "enumflags2",
@@ -2059,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llm"
-version = "0.3.11"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-loader"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "half",
  "kapsl-hal",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-scheduler"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "chrono",
