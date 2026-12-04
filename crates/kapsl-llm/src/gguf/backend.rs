@@ -86,6 +86,8 @@ const GGUF_N_GPU_LAYERS_ENV: &str = "KAPSL_GGUF_N_GPU_LAYERS";
 #[cfg(feature = "gguf")]
 const GGUF_TARGET_CONCURRENCY_ENV: &str = "KAPSL_GGUF_TARGET_CONCURRENCY";
 #[cfg(feature = "gguf")]
+const GGUF_THREADS_ENV: &str = "KAPSL_GGUF_THREADS";
+#[cfg(feature = "gguf")]
 const GGUF_QUEUE_DELAY_US_DEFAULT: u64 = 1_000;
 #[cfg(feature = "gguf")]
 const GGUF_PREFILL_CHUNK_SIZE_DEFAULT: usize = 512;
@@ -197,6 +199,16 @@ fn gguf_model_params(device_id: usize) -> Result<LlamaModelParams, EngineError> 
     #[cfg(not(feature = "gguf-cuda"))]
     let _ = device_id;
     Ok(params)
+}
+
+/// CPU threads for one llama.cpp context, as `KAPSL_GGUF_THREADS` gives
+/// them. Unset or invalid leaves llama.cpp's own default, which is 4 threads
+/// whatever the core count.
+#[cfg(feature = "gguf")]
+fn gguf_cpu_threads(value: Option<&str>) -> Option<i32> {
+    value
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|threads| *threads > 0)
 }
 
 #[cfg(feature = "gguf")]
@@ -4643,6 +4655,15 @@ fn run_scheduler(
         .with_n_seq_max(config.max_concurrent as u32)
         .with_offload_kqv(true)
         .with_flash_attention_policy(LLAMA_FLASH_ATTN_TYPE_AUTO);
+    // One count for both: the scheduler decodes several sequences per step,
+    // which llama.cpp runs on the batch threads, and a lone sequence on the
+    // others.
+    if let Some(threads) = gguf_cpu_threads(std::env::var(GGUF_THREADS_ENV).ok().as_deref()) {
+        ctx_params = ctx_params
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads);
+    }
+    let cpu_threads = ctx_params.n_threads();
     #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
     if let Some(pool) = shared_kv_pool.as_mut() {
         ctx_params = unsafe { ctx_params.with_kapsl_kv_pool_raw(pool.desc_ptr(), 1) };
@@ -4661,6 +4682,7 @@ fn run_scheduler(
         "[gguf] Shared context ready (n_ctx={total_ctx}, max_concurrent={})",
         config.max_concurrent
     );
+    log::info!("[gguf] CPU threads={cpu_threads}");
     log::info!("[gguf] Prefill chunk size={}", config.prefill_chunk_size);
     log::info!(
         "[gguf] Exact prompt KV reuse={}",
@@ -6310,8 +6332,8 @@ mod tests {
     #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
     use super::gguf_external_kv_block_count;
     use super::{
-        gguf_cross_session_prefix_cache_opt_in, gguf_shared_kv_topology, highest_priority_index,
-        planned_gguf_request_kv_bytes, GgufServingConfig,
+        gguf_cpu_threads, gguf_cross_session_prefix_cache_opt_in, gguf_shared_kv_topology,
+        highest_priority_index, planned_gguf_request_kv_bytes, GgufServingConfig,
     };
     #[cfg(feature = "gguf-external-kv")]
     use super::{GgufExternalKvPool, GgufExternalKvPoolGeometry};
@@ -6512,6 +6534,15 @@ mod tests {
 
         // All equal → front (pure FIFO fallback).
         assert_eq!(highest_priority_index([5u8, 5, 5]), Some(0));
+    }
+
+    #[test]
+    fn cpu_threads_come_only_from_a_positive_setting() {
+        for unset in [None, Some(""), Some("0"), Some("-2"), Some("all")] {
+            assert_eq!(gguf_cpu_threads(unset), None, "{unset:?}");
+        }
+        assert_eq!(gguf_cpu_threads(Some("12")), Some(12));
+        assert_eq!(gguf_cpu_threads(Some(" 3 ")), Some(3));
     }
 
     #[test]
