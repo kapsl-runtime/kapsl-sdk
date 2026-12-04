@@ -83,6 +83,9 @@ pub struct OnnxBackend {
     bucket_dim_granularity: usize,
     bucket_max_dims: usize,
     peak_concurrency_hint: Option<u32>,
+    /// Intra-op threads of each session. `None` leaves ONNX Runtime's
+    /// default: one thread per physical core, in every session.
+    intra_op_threads: Option<usize>,
     metrics: Arc<RwLock<EngineMetrics>>,
     metadata: Arc<RwLock<Option<ModelMetadata>>>,
     warmed_up: Arc<AtomicBool>,
@@ -363,6 +366,7 @@ const ORT_SESSION_BUCKETS_ENV: &str = "KAPSL_ORT_SESSION_BUCKETS";
 const ORT_BUCKET_DIM_GRANULARITY_ENV: &str = "KAPSL_ORT_BUCKET_DIM_GRANULARITY";
 const ORT_BUCKET_MAX_DIMS_ENV: &str = "KAPSL_ORT_BUCKET_MAX_DIMS";
 const MODEL_PEAK_CONCURRENCY_ENV: &str = "KAPSL_MODEL_PEAK_CONCURRENCY";
+const ORT_INTRA_OP_THREADS_ENV: &str = "KAPSL_ORT_INTRA_OP_THREADS";
 const ORT_SESSION_BUCKETS_MAX: usize = 64;
 
 fn read_env_usize(name: &str) -> Option<usize> {
@@ -431,6 +435,7 @@ pub struct OnnxBackendBuilder {
     bucket_dim_granularity: usize,
     bucket_max_dims: usize,
     peak_concurrency_hint: Option<u32>,
+    intra_op_threads: Option<usize>,
     memory_owner: Option<(u32, u32)>,
 }
 
@@ -446,6 +451,8 @@ impl OnnxBackendBuilder {
             .max(1);
         let bucket_max_dims = read_env_usize(ORT_BUCKET_MAX_DIMS_ENV).unwrap_or(4).max(1);
         let peak_concurrency_hint = read_env_u32(MODEL_PEAK_CONCURRENCY_ENV);
+        let intra_op_threads =
+            read_env_usize(ORT_INTRA_OP_THREADS_ENV).filter(|threads| *threads > 0);
         Self {
             provider: ExecutionProvider::CPU,
             optimization_level: GraphOptimizationLevel::Level3,
@@ -456,6 +463,7 @@ impl OnnxBackendBuilder {
             bucket_dim_granularity,
             bucket_max_dims,
             peak_concurrency_hint,
+            intra_op_threads,
             memory_owner: None,
         }
     }
@@ -508,6 +516,17 @@ impl OnnxBackendBuilder {
         self
     }
 
+    /// Sets the intra-op thread count of every session this backend opens.
+    ///
+    /// Each session has its own thread pool, so a backend that opens several
+    /// sessions (see [`Self::with_peak_concurrency_hint`]) runs this many
+    /// threads in each of them. Without it every session takes one thread
+    /// per physical core, whatever else runs on the host.
+    pub fn with_intra_op_threads(mut self, threads: usize) -> Self {
+        self.intra_op_threads = Some(threads.max(1));
+        self
+    }
+
     /// Attribute provider allocations to a stable runtime model replica.
     pub fn with_memory_owner(mut self, model_id: u32, replica_id: u32) -> Self {
         self.memory_owner = Some((model_id, replica_id));
@@ -535,6 +554,7 @@ impl OnnxBackendBuilder {
             bucket_dim_granularity: self.bucket_dim_granularity,
             bucket_max_dims: self.bucket_max_dims,
             peak_concurrency_hint: self.peak_concurrency_hint,
+            intra_op_threads: self.intra_op_threads,
             metrics: Arc::new(RwLock::new(EngineMetrics::default())),
             metadata: Arc::new(RwLock::new(None)),
             warmed_up: Arc::new(AtomicBool::new(false)),
@@ -933,6 +953,15 @@ impl OnnxBackend {
                     path: model_path.to_string_lossy().into_owned(),
                     source: Box::new(std::io::Error::other(e.to_string())),
                 })?;
+        }
+        if let Some(threads) = self.intra_op_threads {
+            builder =
+                builder
+                    .with_intra_threads(threads)
+                    .map_err(|e| EngineError::ModelLoadError {
+                        path: model_path.to_string_lossy().into_owned(),
+                        source: Box::new(std::io::Error::other(e.to_string())),
+                    })?;
         }
 
         // When a shared Kapsl GPU pool is registered with ORT for this
