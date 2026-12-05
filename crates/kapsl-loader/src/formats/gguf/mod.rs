@@ -867,39 +867,41 @@ fn deq_q5_k(data: &[u8], n: usize) -> Vec<f16> {
 }
 
 // Q6_K: [u8 ql[128], u8 qh[64], i8 scales[16], f16 d]  per 256 values
+//
+// Matches ggml-quants.c `dequantize_row_q6_K`. There is one scale per 16
+// values, so each 128-value half reads 8 of them: value `l + 32 * j` of the
+// half (l < 32, j < 4) uses scale `l / 16 + 2 * j`.
 fn deq_q6_k(data: &[u8], n: usize) -> Vec<f16> {
     const QK: usize = 256;
     const BY: usize = 210;
     let mut out = Vec::with_capacity(n);
     for blk in data.as_chunks::<BY>().0.iter().take(n / QK) {
-        let ql = &blk[0..128];
-        let qh = &blk[128..192];
-        let sc = &blk[192..208]; // i8 scales
         let d = f16::from_bits(u16::from_le_bytes([blk[208], blk[209]])).to_f32();
 
         let start = out.len();
         out.resize(start + QK, f16::ZERO);
-        let o = &mut out[start..];
 
-        let mut ib = 0usize;
-        let mut qli = 0usize;
-        let mut qhi = 0usize;
-        let mut oi = 0usize;
-        for _ in (0..QK).step_by(128) {
+        // Per 128-value half: 64 ql bytes, 32 qh bytes, 8 i8 scales.
+        let halves = blk[..128]
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .zip(blk[128..192].as_chunks::<32>().0)
+            .zip(blk[192..208].as_chunks::<8>().0)
+            .zip(out[start..].as_chunks_mut::<128>().0);
+        for (((ql, qh), sc), y) in halves {
             for l in 0..32 {
-                let q1 = ((ql[qli + l] & 0xf) | ((qh[qhi + l] & 0x03) << 4)) as i8 - 32;
-                let q2 = ((ql[qli + l + 32] & 0xf) | (((qh[qhi + l] >> 2) & 0x03) << 4)) as i8 - 32;
-                let q3 = ((ql[qli + l] >> 4) | (((qh[qhi + l] >> 4) & 0x03) << 4)) as i8 - 32;
-                let q4 = ((ql[qli + l + 32] >> 4) | (((qh[qhi + l] >> 6) & 0x03) << 4)) as i8 - 32;
-                o[oi + l] = f16::from_f32(d * sc[ib] as i8 as f32 * q1 as f32);
-                o[oi + 32 + l] = f16::from_f32(d * sc[ib + 1] as i8 as f32 * q2 as f32);
-                o[oi + 64 + l] = f16::from_f32(d * sc[ib + 2] as i8 as f32 * q3 as f32);
-                o[oi + 96 + l] = f16::from_f32(d * sc[ib + 3] as i8 as f32 * q4 as f32);
+                let is = l / 16;
+                let scale = |j: usize| d * f32::from(sc[is + 2 * j] as i8);
+                let q1 = i32::from((ql[l] & 0xf) | ((qh[l] & 3) << 4)) - 32;
+                let q2 = i32::from((ql[l + 32] & 0xf) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                let q3 = i32::from((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                let q4 = i32::from((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                y[l] = f16::from_f32(scale(0) * q1 as f32);
+                y[l + 32] = f16::from_f32(scale(1) * q2 as f32);
+                y[l + 64] = f16::from_f32(scale(2) * q3 as f32);
+                y[l + 96] = f16::from_f32(scale(3) * q4 as f32);
             }
-            qli += 64;
-            qhi += 32;
-            ib += 4;
-            oi += 128;
         }
     }
     out
@@ -1066,5 +1068,150 @@ mod tests {
                 .map(|value| value as f32 * 2.0 + 1.0)
                 .collect::<Vec<_>>()
         );
+    }
+
+    // The K-quant tests below pack blocks the way ggml's `quantize_row_*_ref`
+    // functions do and check every value against `d * scale * q (- dmin * min)`
+    // for the sub-block it belongs to. All the numbers are exact in f16.
+
+    fn put_f16(out: &mut [u8], value: f32) {
+        out.copy_from_slice(&f16::from_f32(value).to_bits().to_le_bytes());
+    }
+
+    /// Packs eight 6-bit scales and mins the way `quantize_row_q4_K_ref` does.
+    fn pack_k4_scales(scales: &[u8; 8], mins: &[u8; 8]) -> [u8; 12] {
+        let mut packed = [0_u8; 12];
+        for j in 0..8 {
+            let (ls, lm) = (scales[j], mins[j]);
+            if j < 4 {
+                packed[j] = ls;
+                packed[j + 4] = lm;
+            } else {
+                packed[j + 4] = (ls & 0xf) | ((lm & 0xf) << 4);
+                packed[j - 4] |= (ls >> 4) << 6;
+                packed[j] |= (lm >> 4) << 6;
+            }
+        }
+        packed
+    }
+
+    // Distinct 6-bit scales and mins; values >= 16 exercise the two high bits
+    // that sub-blocks 4..8 store in the top of bytes 0..8.
+    const K4_SCALES: [u8; 8] = [1, 63, 17, 40, 5, 33, 48, 22];
+    const K4_MINS: [u8; 8] = [0, 7, 60, 31, 16, 45, 2, 63];
+
+    fn k4_expected(d: f32, dmin: f32, levels: &[u8]) -> Vec<f32> {
+        levels
+            .iter()
+            .enumerate()
+            .map(|(i, &q)| {
+                let sub = i / 32;
+                d * K4_SCALES[sub] as f32 * q as f32 - dmin * K4_MINS[sub] as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn q4_k_uses_one_scale_and_min_per_32_values() {
+        let (d, dmin) = (0.25, 0.5);
+        let levels: Vec<u8> = (0..256).map(|i| ((i * 7 + 3) % 16) as u8).collect();
+
+        let mut block = vec![0_u8; 144];
+        put_f16(&mut block[0..2], d);
+        put_f16(&mut block[2..4], dmin);
+        block[4..16].copy_from_slice(&pack_k4_scales(&K4_SCALES, &K4_MINS));
+        for (group, qs) in block[16..].as_chunks_mut::<32>().0.iter_mut().enumerate() {
+            let base = group * 64;
+            for (l, byte) in qs.iter_mut().enumerate() {
+                *byte = levels[base + l] | (levels[base + l + 32] << 4);
+            }
+        }
+
+        let decoded: Vec<f32> = deq_q4_k(&block, 256).into_iter().map(f16::to_f32).collect();
+        assert_eq!(decoded, k4_expected(d, dmin, &levels));
+    }
+
+    #[test]
+    fn q5_k_uses_one_scale_and_min_per_32_values() {
+        let (d, dmin) = (0.25, 0.5);
+        let levels: Vec<u8> = (0..256).map(|i| ((i * 13 + 5) % 32) as u8).collect();
+
+        let mut block = vec![0_u8; 176];
+        put_f16(&mut block[0..2], d);
+        put_f16(&mut block[2..4], dmin);
+        block[4..16].copy_from_slice(&pack_k4_scales(&K4_SCALES, &K4_MINS));
+        let (qh, qs) = block[16..].split_at_mut(32);
+        for (group, qs) in qs.as_chunks_mut::<32>().0.iter_mut().enumerate() {
+            let base = group * 64;
+            let (low_bit, high_bit) = (1_u8 << (2 * group), 2_u8 << (2 * group));
+            for l in 0..32 {
+                let (q1, q2) = (levels[base + l], levels[base + l + 32]);
+                if q1 > 15 {
+                    qh[l] |= low_bit;
+                }
+                if q2 > 15 {
+                    qh[l] |= high_bit;
+                }
+                qs[l] = (q1 & 0xf) | ((q2 & 0xf) << 4);
+            }
+        }
+
+        let decoded: Vec<f32> = deq_q5_k(&block, 256).into_iter().map(f16::to_f32).collect();
+        assert_eq!(decoded, k4_expected(d, dmin, &levels));
+    }
+
+    /// Packs 256 6-bit levels the way `quantize_row_q6_K_ref` does.
+    fn pack_q6_k(levels: &[u8], scales: &[i8; 16], d: f32) -> Vec<u8> {
+        let mut block = vec![0_u8; 210];
+        let (ql, rest) = block.split_at_mut(128);
+        let (qh, rest) = rest.split_at_mut(64);
+        let (sc, dst) = rest.split_at_mut(16);
+        let halves = ql
+            .as_chunks_mut::<64>()
+            .0
+            .iter_mut()
+            .zip(qh.as_chunks_mut::<32>().0);
+        for (half, (ql, qh)) in halves.enumerate() {
+            let level = |offset: usize| levels[half * 128 + offset];
+            for l in 0..32 {
+                ql[l] = (level(l) & 0xf) | ((level(l + 64) & 0xf) << 4);
+                ql[l + 32] = (level(l + 32) & 0xf) | ((level(l + 96) & 0xf) << 4);
+                qh[l] = (level(l) >> 4)
+                    | ((level(l + 32) >> 4) << 2)
+                    | ((level(l + 64) >> 4) << 4)
+                    | ((level(l + 96) >> 4) << 6);
+            }
+        }
+        for (byte, &scale) in sc.iter_mut().zip(scales) {
+            *byte = scale as u8;
+        }
+        put_f16(dst, d);
+        block
+    }
+
+    #[test]
+    fn q6_k_uses_one_scale_per_16_values() {
+        // Sixteen distinct scales, negative ones included: a decoder that picks
+        // the wrong sub-block's scale cannot produce the expected values.
+        let scales: [i8; 16] = [3, -5, 7, -2, 8, -1, 4, -6, 1, -8, 6, -3, 5, -7, 2, -4];
+        let blocks = [(0.5_f32, 29_usize, 5_usize), (0.25, 37, 11)];
+
+        let mut data = Vec::new();
+        let mut expected = Vec::new();
+        for (d, stride, offset) in blocks {
+            let levels: Vec<u8> = (0..256)
+                .map(|i| ((i * stride + offset) % 64) as u8)
+                .collect();
+            data.extend(pack_q6_k(&levels, &scales, d));
+            expected.extend(
+                levels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &q)| d * scales[i / 16] as f32 * (q as f32 - 32.0)),
+            );
+        }
+
+        let decoded: Vec<f32> = deq_q6_k(&data, 512).into_iter().map(f16::to_f32).collect();
+        assert_eq!(decoded, expected);
     }
 }
