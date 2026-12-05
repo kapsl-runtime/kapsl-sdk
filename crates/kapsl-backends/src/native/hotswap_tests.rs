@@ -13,9 +13,20 @@
 #[cfg(all(feature = "native", test))]
 mod native_hotswap {
     use kapsl_engine_api::{
-        BatchingMode, BinaryTensorPacket, Engine, InferenceRequest, TensorDtype,
+        BatchingMode, BinaryTensorPacket, Engine, EngineError, InferenceRequest, TensorDtype,
     };
     use std::path::Path;
+
+    /// `Engine::infer` is synchronous: it blocks on the scheduler thread's reply
+    /// with `blocking_recv`, which panics on a thread that is running a tokio
+    /// runtime. `block_in_place` steps out of the runtime for the call; it needs
+    /// the multi-thread flavor, so the tests that infer use that runtime.
+    fn infer_blocking(
+        backend: &super::super::inner::NativeBackend,
+        req: &InferenceRequest,
+    ) -> Result<BinaryTensorPacket, EngineError> {
+        tokio::task::block_in_place(|| backend.infer(req))
+    }
 
     fn model_a() -> Option<String> {
         std::env::var("KAPSL_TEST_MODEL_A").ok()
@@ -75,7 +86,7 @@ mod native_hotswap {
     }
 
     #[ignore]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn test_inference_works_before_and_after_swap() {
         let (a, b) = match (model_a(), model_b()) {
             (Some(a), Some(b)) => (a, b),
@@ -89,13 +100,13 @@ mod native_hotswap {
 
         let req = make_request(&[1, 2, 3, 4]);
 
-        let result_a = backend.infer(&req);
+        let result_a = infer_blocking(&backend, &req);
         assert!(result_a.is_ok(), "infer on model A: {:?}", result_a.err());
 
         backend.stage(Path::new(&b)).await.expect("stage B");
 
         // Inference must still work while staged (model A still active).
-        let result_staged = backend.infer(&req);
+        let result_staged = infer_blocking(&backend, &req);
         assert!(
             result_staged.is_ok(),
             "infer while staged: {:?}",
@@ -104,12 +115,12 @@ mod native_hotswap {
 
         backend.swap().await.expect("swap to B");
 
-        let result_b = backend.infer(&req);
+        let result_b = infer_blocking(&backend, &req);
         assert!(result_b.is_ok(), "infer on model B: {:?}", result_b.err());
     }
 
     #[ignore]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn test_sessions_cleared_after_swap() {
         let (a, b) = match (model_a(), model_b()) {
             (Some(a), Some(b)) => (a, b),
@@ -126,7 +137,7 @@ mod native_hotswap {
             session_id: Some("sess-1".into()),
             ..make_request(&[1, 2, 3])
         };
-        backend.infer(&req).expect("session turn 1");
+        infer_blocking(&backend, &req).expect("session turn 1");
 
         // Stage + swap.
         backend.stage(Path::new(&b)).await.expect("stage B");
@@ -137,7 +148,7 @@ mod native_hotswap {
         // starts a fresh context rather than inheriting stale KV blocks.
         // We verify indirectly: infer with the same session_id should succeed
         // (fresh prefill, not a decode on stale cache).
-        let result = backend.infer(&req);
+        let result = infer_blocking(&backend, &req);
         assert!(
             result.is_ok(),
             "fresh session after swap: {:?}",
@@ -169,7 +180,7 @@ mod native_hotswap {
     // ── GPU argmax correctness ─────────────────────────────────────────────
 
     #[ignore]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn test_greedy_argmax_matches_cpu_argmax() {
         // Run the same prompt with temperature=0 (GPU argmax path) and compare
         // against temperature=1e-7 (logits-download path) — both should produce
@@ -196,8 +207,8 @@ mod native_hotswap {
             r
         }
 
-        let greedy_result = backend.infer(&req_with_temp(0.0)).expect("greedy");
-        let near_greedy = backend.infer(&req_with_temp(1e-7)).expect("near-greedy");
+        let greedy_result = infer_blocking(&backend, &req_with_temp(0.0)).expect("greedy");
+        let near_greedy = infer_blocking(&backend, &req_with_temp(1e-7)).expect("near-greedy");
 
         assert_eq!(
             greedy_result.data, near_greedy.data,
