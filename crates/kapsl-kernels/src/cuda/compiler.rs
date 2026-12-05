@@ -1,7 +1,8 @@
-//! Shared NVRTC compilation settings for the runtime-compiled CUDA kernels.
+//! NVRTC compilation and module loading for the runtime-compiled CUDA
+//! kernels in `cuda/kernels/*.cu`.
 
 use cudarc::driver::{CudaFunction, CudaStream, DriverError};
-use cudarc::nvrtc::{CompileOptions, Ptx};
+use cudarc::nvrtc::{compile_ptx_with_opts, CompileOptions, Ptx};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 ///
 /// Honours `CUDA_PATH` then `CUDA_HOME`, falling back to the default
 /// `/usr/local/cuda` install prefix.
-pub(crate) fn cuda_compile_opts() -> CompileOptions {
+fn cuda_compile_opts() -> CompileOptions {
     let cuda_include = std::env::var("CUDA_PATH")
         .or_else(|_| std::env::var("CUDA_HOME"))
         .map(|p| format!("{p}/include"))
@@ -20,45 +21,49 @@ pub(crate) fn cuda_compile_opts() -> CompileOptions {
     }
 }
 
-/// Functions loaded through one device handle, keyed by (module, function).
+// cudarc 0.12 cached loaded modules on the device; 0.19 hands the module back
+// to the caller. The kernels are looked up on every launch, so the loaded
+// functions are kept here, per device handle. A `CudaFunction` keeps its
+// module loaded, and an entry goes away with its device handle.
 struct DeviceModules {
     device: Weak<CudaStream>,
+    /// Keyed by (module name, kernel name).
     functions: HashMap<(&'static str, &'static str), CudaFunction>,
 }
 
-// cudarc 0.12 kept loaded modules on the `CudaDevice` and unloaded them with
-// it; 0.19 hands them to the caller. Keep them per device handle here and
-// release them once that handle is gone.
 static MODULES: Mutex<Vec<DeviceModules>> = Mutex::new(Vec::new());
 
 fn is_device(entry: &DeviceModules, device: &Arc<CudaStream>) -> bool {
+    // The `Weak` keeps the allocation alive, so its address cannot be reused
+    // by another device handle while the entry exists.
     std::ptr::eq(entry.device.as_ptr(), Arc::as_ptr(device))
 }
 
-/// Counterpart of cudarc 0.12's `CudaDevice::get_func`.
+/// The already loaded `kernel` of module `module` on `device`, if any.
 pub(crate) fn get_func(
     device: &Arc<CudaStream>,
-    module_name: &'static str,
-    func_name: &'static str,
+    module: &'static str,
+    kernel: &'static str,
 ) -> Option<CudaFunction> {
     let modules = MODULES.lock().unwrap();
     modules
         .iter()
         .find(|entry| is_device(entry, device))
-        .and_then(|entry| entry.functions.get(&(module_name, func_name)).cloned())
+        .and_then(|entry| entry.functions.get(&(module, kernel)).cloned())
 }
 
-/// Counterpart of cudarc 0.12's `CudaDevice::load_ptx`.
+/// Loads `ptx` into the context of `device` and caches `kernels` under
+/// `module` for [`get_func`].
 pub(crate) fn load_ptx(
     device: &Arc<CudaStream>,
     ptx: Ptx,
-    module_name: &'static str,
-    func_names: &[&'static str],
+    module: &'static str,
+    kernels: &[&'static str],
 ) -> Result<(), DriverError> {
-    let module = device.context().load_module(ptx)?;
-    let mut loaded = Vec::with_capacity(func_names.len());
-    for &func_name in func_names {
-        loaded.push(((module_name, func_name), module.load_function(func_name)?));
+    let loaded_module = device.context().load_module(ptx)?;
+    let mut loaded = Vec::with_capacity(kernels.len());
+    for &kernel in kernels {
+        loaded.push(((module, kernel), loaded_module.load_function(kernel)?));
     }
 
     let stale: Vec<DeviceModules>;
@@ -82,4 +87,34 @@ pub(crate) fn load_ptx(
     // Unloading a module binds its CUDA context; do it outside the lock.
     drop(stale);
     Ok(())
+}
+
+/// One `.cu` source file, compiled by NVRTC into a single CUDA module.
+pub(crate) struct KernelModule {
+    /// Name the loaded module is cached under for each device handle.
+    pub name: &'static str,
+    /// CUDA C++ source, `include_str!`-ed from `cuda/kernels/`.
+    pub src: &'static str,
+    /// Every `extern "C"` kernel that `src` exports.
+    pub kernels: &'static [&'static str],
+}
+
+impl KernelModule {
+    /// Returns `kernel` from this module on `device`, compiling and loading
+    /// the module on first use. Later calls hit the per-device cache above.
+    pub fn get_func(
+        &self,
+        device: &Arc<CudaStream>,
+        kernel: &'static str,
+    ) -> Result<CudaFunction, String> {
+        if let Some(func) = get_func(device, self.name, kernel) {
+            return Ok(func);
+        }
+        let ptx = compile_ptx_with_opts(self.src, cuda_compile_opts())
+            .map_err(|e| format!("NVRTC compile of {} failed: {e}", self.name))?;
+        load_ptx(device, ptx, self.name, self.kernels)
+            .map_err(|e| format!("PTX load of {} failed: {e}", self.name))?;
+        get_func(device, self.name, kernel)
+            .ok_or_else(|| format!("kernel {kernel} not found in module {}", self.name))
+    }
 }

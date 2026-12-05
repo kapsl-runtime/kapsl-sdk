@@ -14,10 +14,16 @@ environment settings. A configuration error aborts loading; it cannot trigger
 an SDK provider or CPU fallback.
 
 With a device allocation-scope provider, configuration executes inside the
-model's allocation scope. The SDK enforces environment allocator use and
-disables CPU execution-provider fallback after the configurator returns,
-including on retries. This hook uses Rust and ORT types within the integration;
-the engine continues to use the existing backend ABI.
+model's allocation scope. The SDK enforces environment allocator use after the
+configurator returns, including on retries, and never selects the CPU provider
+in place of an unavailable CUDA or TensorRT provider. It does not set ORT's
+`session.disable_cpu_ep_fallback`: ONNX Runtime 1.23.2's CUDA provider leaves
+small shape-computation subgraphs to the CPU provider, and that option rejects
+any graph with a CPU-provider node, so it fails ordinary transformer exports.
+CPU-provider nodes use host memory only. An integration whose ORT build keeps
+those nodes on the device may set the option in its configurator. This hook
+uses Rust and ORT types within the integration; the engine continues to use the
+existing backend ABI.
 
 ## GGUF request ownership
 
@@ -50,3 +56,41 @@ or cross-library Rust trait is required.
 Host tests cover one-shot admission, concurrent ownership, slot reuse, failed
 admission cleanup and independent cancellation of prefill leaders/followers.
 They do not establish real GPU correctness or performance qualification.
+
+## GGUF pooled tasks
+
+`GgufPooledBackend` serves GGUF models whose manifest task is `embed`,
+`rerank` or `classify` (`EngineKind::GgufEmbed`, `GgufRerank`, `GgufClassify`)
+through llama.cpp pooling. One worker thread owns a llama.cpp context with
+embeddings enabled; its memory is cleared before every batch, so no state
+outlives a request. Weights come from the same shared cache as `GgufBackend`.
+
+| task     | primary input     | additional inputs           | output                   |
+|----------|-------------------|-----------------------------|--------------------------|
+| embed    | text or token ids | `text` / `text.<n>`         | `float32 [n, n_embd]`    |
+| classify | text or token ids | `text` / `text.<n>`         | `float32 [n, n_cls_out]` |
+| rerank   | query text        | `document` / `document.<n>` | `float32 [n_documents]`  |
+
+Text is one UTF-8 string per tensor, tokenized with the model's embedded
+vocabulary the way llama-server does. Reranking uses the model's `rerank` chat
+template when it has one, and otherwise llama-server's
+`[BOS] query [EOS] [SEP] document [EOS]` layout. Rerank and classify refuse to
+load a model without a classification head (`cls` or `cls.output` tensors),
+because llama.cpp rank pooling would otherwise return a meaningless score.
+
+Manifest options: `metadata.embed.normalize` (default true),
+`metadata.embed.pooling` (`mean`, `cls`, `last`; default is the model's own),
+`metadata.classify.apply_softmax` (default true). `KAPSL_GGUF_CTX_PER_SEQ`
+caps tokens per input and `KAPSL_GGUF_POOLED_MAX_SEQS` caps sequences per
+llama.cpp batch. The default is 1: each input runs in its own llama.cpp call,
+so its result is bit-identical whether it is sent alone or inside a large
+request. That default is also faster on CPU for encoder models. Packing several
+inputs per batch makes llama.cpp choose kernels by batch shape, so packed
+results drift by up to about 3e-3 (cosine about 0.9998), as with
+`llama-embedding`. Requests are not coalesced across callers, so one caller's
+invalid input cannot fail another caller's request.
+
+`tests/gguf_pooled_models.rs` checks real models when given model paths:
+batched and single-input embeddings must match, reranking must rank a relevant
+document first, and with `KAPSL_TEST_GGUF_EMBED_REFERENCE` the embeddings must
+match llama.cpp's `llama-embedding` output.

@@ -65,8 +65,20 @@ const DEFAULT_NUM_LAYERS: usize = 32;
 const DEFAULT_NUM_HEADS: usize = 32;
 const DEFAULT_HEAD_DIM: usize = 128;
 const MAX_SEQ_LEN: usize = 4096;
-const DISABLE_CPU_EP_FALLBACK_KEY: &str = "session.disable_cpu_ep_fallback";
 
+/// Apply the adapter's session hook, then the SDK's allocation authority.
+///
+/// Scoped device sessions must take device memory from the governed
+/// environment allocator. The SDK does not set ORT's
+/// `session.disable_cpu_ep_fallback`: ONNX Runtime 1.23.2's CUDA provider
+/// always leaves small shape-computation subgraphs to the CPU provider
+/// (`GetCpuPreferredNodes`) and that option rejects any graph with a node on
+/// the CPU provider, so it failed ordinary transformer exports on every GPU.
+/// CPU-provider nodes use host memory only; host/device copies run on the
+/// CUDA provider and allocate from the governed allocator. Whether a node may
+/// run on the CPU provider depends on the ORT build the integration ships, so
+/// that policy belongs to the integration's configurator. Provider selection
+/// itself never falls back to the CPU for scoped sessions.
 fn configure_adapter_session(
     mut builder: SessionBuilder,
     context: OnnxSessionContext<'_>,
@@ -77,8 +89,8 @@ fn configure_adapter_session(
     if let Some(configurator) = configurator {
         builder = configurator.configure(builder, context)?;
     }
-    // Apply the authority requirements last, even if the adapter supplied
-    // conflicting settings. A hook cannot opt a governed model out of them.
+    // Apply the authority requirement last, even if the adapter supplied a
+    // conflicting setting. A hook cannot opt a governed model out of it.
     if (use_env_allocators
         && matches!(
             context.provider.to_ascii_lowercase().as_str(),
@@ -88,11 +100,6 @@ fn configure_adapter_session(
     {
         builder = builder
             .with_config_entry("session.use_env_allocators", "1")
-            .map_err(|error| EngineError::backend(error.to_string()))?;
-    }
-    if scoped_device_provider {
-        builder = builder
-            .with_config_entry(DISABLE_CPU_EP_FALLBACK_KEY, "1")
             .map_err(|error| EngineError::backend(error.to_string()))?;
     }
     Ok(builder)
@@ -225,6 +232,15 @@ fn parse_safe_load_setting(value: &serde_json::Value) -> Option<SafeLoadSetting>
         "auto" => Some(SafeLoadSetting::Auto),
         _ => None,
     }
+}
+
+/// Intra-op threads the host gives each ONNX Runtime session, as
+/// `KAPSL_ORT_INTRA_OP_THREADS` states them. A package that sets
+/// `hardware_requirements.intra_op_threads` keeps its own value.
+fn parse_host_intra_op_threads(value: Option<&str>) -> Option<usize> {
+    value
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|threads| *threads > 0)
 }
 
 fn parse_safe_load_env_setting(value: &str) -> Option<SafeLoadSetting> {
@@ -1352,6 +1368,8 @@ pub struct LLMEngine {
     num_heads: usize,
     head_dim: usize,
     max_seq_len: usize,
+    /// The TensorRT profile's max sequence when the primary session uses a derived profile; requests past it are refused up front.
+    trt_profile_max_seq: Option<usize>,
     max_session_tokens: usize,
     kv_layout: KvLayout,
     kv_admission_soft_limit_bytes: Option<usize>,
@@ -1675,6 +1693,7 @@ impl LLMEngine {
             num_heads: DEFAULT_NUM_HEADS,
             head_dim: DEFAULT_HEAD_DIM,
             max_seq_len: MAX_SEQ_LEN,
+            trt_profile_max_seq: None,
             max_session_tokens: MAX_SEQ_LEN * 4,
             kv_layout: KvLayout::SeqFirst,
             kv_admission_soft_limit_bytes: None,
@@ -1890,7 +1909,9 @@ impl LLMEngine {
         let mut preferred_provider: Option<String> = None;
         let mut preferred_device_id: i32 = 0;
         let mut optimization_level: GraphOptimizationLevel = GraphOptimizationLevel::Level2;
-        let mut preferred_intra_threads: Option<usize> = None;
+        let mut preferred_intra_threads: Option<usize> = parse_host_intra_op_threads(
+            std::env::var("KAPSL_ORT_INTRA_OP_THREADS").ok().as_deref(),
+        );
         let mut kv_cache_config = KvCacheConfig::default();
         let mut pipeline_stage_files: Vec<String> = Vec::new();
         // Manifest hints for model architecture — used as fallbacks when ONNX / config.json
@@ -1901,6 +1922,7 @@ impl LLMEngine {
         let mut manifest_max_seq_len: Option<usize> = None;
         let mut manifest_vocab_size: Option<usize> = None;
         let mut manifest_max_session_tokens: Option<usize> = None;
+        let mut trt_model_settings = crate::trt_profile::ModelProfileSettings::default();
         let mut decode_model_file: Option<String> = None;
         let mut kv_admission_soft_limit_bytes: Option<usize> = None;
         let mut kv_admission_hard_limit_bytes: Option<usize> = None;
@@ -2083,6 +2105,10 @@ impl LLMEngine {
                         if v > 0 {
                             manifest_vocab_size = Some(v as usize);
                         }
+                    }
+                    if let Some(trt) = llm.get("tensorrt") {
+                        trt_model_settings =
+                            crate::trt_profile::ModelProfileSettings::from_json(trt);
                     }
                     if let Some(v) = llm.get("max_session_tokens").and_then(|v| v.as_u64()) {
                         if v > 0 {
@@ -2292,12 +2318,14 @@ impl LLMEngine {
             .and_then(|tokenizer| tokenizer_declared_bos_token_id(model_path, tokenizer));
 
         // Build the ONNX session so we can inspect its declared inputs.
+        let trt_profile_limit: std::cell::Cell<Option<usize>> = std::cell::Cell::new(None);
         let make_builder = |path: &Path,
                             provider: Option<&str>,
                             device_id: i32|
          -> Result<SessionBuilder, EngineError> {
             let mut builder =
                 Session::builder().map_err(|e| EngineError::backend(e.to_string()))?;
+            trt_profile_limit.set(None);
 
             if let Some(provider) = provider.filter(|_| self.onnx_session_configurator.is_none()) {
                 let p_lower = provider.to_lowercase();
@@ -2382,12 +2410,38 @@ impl LLMEngine {
                             .is_available()
                             .unwrap_or(false)
                         {
-                            let mut tensorrt = TensorRTExecutionProvider::default()
+                            let mut tensorrt_options = TensorRTExecutionProvider::default()
                                 .with_device_id(
                                     crate::cuda_ordinal::to_cuda_ordinal_i32(device_id)
                                         .map_err(|e| EngineError::backend(e.to_string()))?,
-                                )
-                                .build();
+                                );
+                            // Without an explicit profile TensorRT derives min/opt/max from the first
+                            // call and rejects the causal-mask `Where` of KV-cache graphs at build time.
+                            let trt_hints = crate::trt_profile::ModelHints {
+                                settings: trt_model_settings.clone(),
+                                declared_context: manifest_max_seq_len
+                                    .and_then(|v| i64::try_from(v).ok())
+                                    .or_else(|| {
+                                        let dir = path.parent().unwrap_or(Path::new("."));
+                                        crate::trt_profile::declared_context_length(&[
+                                            dir,
+                                            model_root.as_path(),
+                                        ])
+                                    }),
+                            };
+                            if let Some(profile) = crate::trt_profile::profile_for_model(
+                                path,
+                                self.scheduler.config_max_num_seqs(),
+                                &trt_hints,
+                            ) {
+                                trt_profile_limit
+                                    .set(profile.max_seq.and_then(|v| usize::try_from(v).ok()));
+                                tensorrt_options = tensorrt_options
+                                    .with_profile_min_shapes(profile.min)
+                                    .with_profile_opt_shapes(profile.opt)
+                                    .with_profile_max_shapes(profile.max);
+                            }
+                            let mut tensorrt = tensorrt_options.build();
                             if scoped_device_provider {
                                 tensorrt = tensorrt.error_on_failure();
                             }
@@ -2902,6 +2956,7 @@ impl LLMEngine {
             self.num_layers = DEFAULT_NUM_LAYERS;
         }
         self.max_seq_len = manifest_max_seq_len.unwrap_or(MAX_SEQ_LEN);
+        self.trt_profile_max_seq = trt_profile_limit.get();
         self.max_session_tokens =
             manifest_max_session_tokens.unwrap_or(self.max_seq_len.saturating_mul(4));
 
@@ -3367,6 +3422,26 @@ impl LLMEngine {
         }
     }
 
+    /// Refuse a request that cannot fit the TensorRT profile before it runs: TensorRT would reject the call, and a
+    /// failed call makes the engine drop device-resident KV. Does nothing without a derived profile.
+    fn check_trt_profile_fit(
+        &self,
+        context_tokens: usize,
+        prompt_tokens: usize,
+        max_new_tokens: usize,
+    ) -> Result<(), EngineError> {
+        match self.trt_profile_max_seq {
+            Some(max_seq) => crate::trt_profile::check_request_fits(
+                max_seq,
+                context_tokens,
+                prompt_tokens,
+                max_new_tokens,
+            )
+            .map_err(EngineError::invalid_input),
+            None => Ok(()),
+        }
+    }
+
     fn enforce_kv_admission(
         &self,
         request_id: &str,
@@ -3605,7 +3680,17 @@ impl LLMEngine {
                 let prompt_len = token_ids.len();
                 let max_new_tokens = req.sampling_params.max_tokens;
                 if let Some(existing_seq_arc) = existing_seq_arc {
-                    let existing_seq_id = existing_seq_arc.lock().unwrap().sequence_id;
+                    let (existing_seq_id, context_tokens) = {
+                        let seq = existing_seq_arc.lock().unwrap();
+                        (seq.sequence_id, seq.get_len())
+                    };
+                    if let Err(engine_err) =
+                        self.check_trt_profile_fit(context_tokens, prompt_len, max_new_tokens)
+                    {
+                        let group = Arc::new(Mutex::new(req));
+                        self.fail_groups_with_error(&[group], &engine_err);
+                        continue;
+                    }
                     let has_live_sequence =
                         self.use_kv_cache && self.persistent_kv_has_sequence(existing_seq_id);
                     if let Err(engine_err) = self.enforce_kv_admission(
@@ -3669,13 +3754,18 @@ impl LLMEngine {
                     continue;
                 }
 
-                if let Err(engine_err) = self.enforce_kv_admission(
-                    &req.request_id,
-                    session_id.as_deref(),
-                    prompt_len,
-                    max_new_tokens,
-                    false,
-                ) {
+                if let Err(engine_err) = self
+                    .check_trt_profile_fit(0, prompt_len, max_new_tokens)
+                    .and_then(|()| {
+                        self.enforce_kv_admission(
+                            &req.request_id,
+                            session_id.as_deref(),
+                            prompt_len,
+                            max_new_tokens,
+                            false,
+                        )
+                    })
+                {
                     let group = Arc::new(Mutex::new(req));
                     self.fail_groups_with_error(&[group], &engine_err);
                     continue;
@@ -4597,6 +4687,7 @@ impl LLMEngine {
         }
 
         let batch_size = items.len();
+        log::debug!("batched prefill: {batch_size} sequences x {input_len} tokens");
 
         // --- Build input tensors ---
         let input_ids_flat: Vec<i64> = items

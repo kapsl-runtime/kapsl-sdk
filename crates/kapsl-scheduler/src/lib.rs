@@ -15,9 +15,9 @@ pub use cron_scheduler::{
     CronCallback, CronError, CronJob, CronJobInfo, CronOverflowPolicy, CronSchedule, CronScheduler,
 };
 pub use priority::Priority;
-pub use replica_pool::{PoolStrategy, ReplicaPool, ReplicaScheduler, ReplicaStats};
+pub use replica_pool::{ReplicaPool, ReplicaScheduler, ReplicaStats};
 pub use request_metadata::{determine_priority, RequestMetadata};
-pub use scheduler::{QueueOverflowPolicy, Scheduler, SchedulerObserver};
+pub use scheduler::{CpuPool, QueueOverflowPolicy, Scheduler, SchedulerObserver};
 
 #[cfg(test)]
 pub(crate) mod test_support {
