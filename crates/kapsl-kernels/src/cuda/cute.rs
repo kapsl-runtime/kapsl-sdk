@@ -10,8 +10,9 @@
 //! the NVRTC kernel.
 
 use crate::attention::cuda::PrefillAttnParams;
+use crate::nvrtc_util::{get_func as cached_func, load_ptx};
 use cudarc::driver::sys::CUdevice_attribute;
-use cudarc::driver::{CudaDevice, CudaFunction, LaunchAsync, LaunchConfig};
+use cudarc::driver::{CudaFunction, CudaStream, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::Ptx;
 use half::f16;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,26 +51,25 @@ fn disabled_by_env() -> bool {
 }
 
 /// The kernel for `head_dim` if this device can run it.
-fn kernel_for(device: &Arc<CudaDevice>, head_dim: u32) -> Option<&'static str> {
+fn kernel_for(device: &Arc<CudaStream>, head_dim: u32) -> Option<&'static str> {
     if LOAD_FAILED.load(Ordering::Relaxed) || disabled_by_env() {
         return None;
     }
     let kernel = KERNELS[HEAD_DIMS.iter().position(|&d| d == head_dim)?];
     let major = device
+        .context()
         .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR)
         .ok()?;
     (major >= MIN_COMPUTE_MAJOR).then_some(kernel)
 }
 
-fn get_func(device: &Arc<CudaDevice>, kernel: &str) -> Result<CudaFunction, String> {
-    if let Some(func) = device.get_func(MODULE, kernel) {
+fn get_func(device: &Arc<CudaStream>, kernel: &'static str) -> Result<CudaFunction, String> {
+    if let Some(func) = cached_func(device, MODULE, kernel) {
         return Ok(func);
     }
-    device
-        .load_ptx(Ptx::from_src(PTX), MODULE, KERNELS)
+    load_ptx(device, Ptx::from_src(PTX), MODULE, KERNELS)
         .map_err(|e| format!("PTX load of {MODULE} failed: {e}"))?;
-    device
-        .get_func(MODULE, kernel)
+    cached_func(device, MODULE, kernel)
         .ok_or_else(|| format!("kernel {kernel} not found in module {MODULE}"))
 }
 
@@ -78,7 +78,7 @@ fn get_func(device: &Arc<CudaDevice>, kernel: &str) -> Result<CudaFunction, Stri
 /// Returns `Ok(true)` if the kernel was launched and `Ok(false)` if this
 /// device or head dim is not supported, in which case nothing was written.
 pub fn launch_prefill_attention(
-    device: &Arc<CudaDevice>,
+    device: &Arc<CudaStream>,
     p: &mut PrefillAttnParams<'_>,
 ) -> Result<bool, String> {
     if p.seq_len == 0 {
@@ -103,21 +103,22 @@ pub fn launch_prefill_attention(
         // One K tile and one V tile, whatever the sequence length.
         shared_mem_bytes: 2 * BLOCK_N * p.head_dim * std::mem::size_of::<f16>() as u32,
     };
+    let seq_len = p.seq_len as i32;
+    let num_q_heads = p.num_q_heads as i32;
+    let num_kv_heads = p.num_kv_heads as i32;
     unsafe {
-        func.launch(
-            cfg,
-            (
-                &mut *p.out,
-                p.q,
-                p.k,
-                p.v,
-                p.scale,
-                p.seq_len as i32,
-                p.num_q_heads as i32,
-                p.num_kv_heads as i32,
-            ),
-        )
-        .map_err(|e| format!("prefill_attn (cute) launch: {e}"))?;
+        device
+            .launch_builder(&func)
+            .arg(&mut *p.out)
+            .arg(p.q)
+            .arg(p.k)
+            .arg(p.v)
+            .arg(&p.scale)
+            .arg(&seq_len)
+            .arg(&num_q_heads)
+            .arg(&num_kv_heads)
+            .launch(cfg)
+            .map_err(|e| format!("prefill_attn (cute) launch: {e}"))?;
     }
     Ok(true)
 }

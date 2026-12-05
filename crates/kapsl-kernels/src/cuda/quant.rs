@@ -6,7 +6,7 @@
 #[cfg(feature = "cuda")]
 mod inner {
     use crate::nvrtc_util::KernelModule;
-    use cudarc::driver::{CudaDevice, CudaSlice, LaunchAsync, LaunchConfig};
+    use cudarc::driver::{CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
     use half::f16;
     use std::sync::Arc;
 
@@ -34,7 +34,7 @@ mod inner {
     const ROWS: u32 = 4;
 
     pub fn launch_q8_0_gemv(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut QuantGemvParams,
     ) -> Result<(), String> {
         let f = QUANT_GEMV.get_func(device, "q8_0_gemv")?;
@@ -43,17 +43,26 @@ mod inner {
             block_dim: (32, ROWS, 1),
             shared_mem_bytes: 0,
         };
+        let m = p.m as i32;
+        let k = p.k as i32;
+        let b = p.b as i32;
         unsafe {
-            f.launch(
-                cfg,
-                (&mut *p.out, p.w, p.x, p.m as i32, p.k as i32, p.b as i32),
-            )
-            .map_err(|e| format!("q8_0_gemv launch: {e}"))
+            device
+                .launch_builder(&f)
+                .arg(&mut *p.out)
+                .arg(p.w)
+                .arg(p.x)
+                .arg(&m)
+                .arg(&k)
+                .arg(&b)
+                .launch(cfg)
+                .map(|_| ())
+                .map_err(|e| format!("q8_0_gemv launch: {e}"))
         }
     }
 
     pub fn launch_q4_k_gemv(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut QuantGemvParams,
     ) -> Result<(), String> {
         let f = QUANT_GEMV.get_func(device, "q4_k_gemv")?;
@@ -62,12 +71,21 @@ mod inner {
             block_dim: (32, ROWS, 1),
             shared_mem_bytes: 0,
         };
+        let m = p.m as i32;
+        let k = p.k as i32;
+        let b = p.b as i32;
         unsafe {
-            f.launch(
-                cfg,
-                (&mut *p.out, p.w, p.x, p.m as i32, p.k as i32, p.b as i32),
-            )
-            .map_err(|e| format!("q4_k_gemv launch: {e}"))
+            device
+                .launch_builder(&f)
+                .arg(&mut *p.out)
+                .arg(p.w)
+                .arg(p.x)
+                .arg(&m)
+                .arg(&k)
+                .arg(&b)
+                .launch(cfg)
+                .map(|_| ())
+                .map_err(|e| format!("q4_k_gemv launch: {e}"))
         }
     }
 }

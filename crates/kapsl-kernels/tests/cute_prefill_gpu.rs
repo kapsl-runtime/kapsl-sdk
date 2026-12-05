@@ -10,7 +10,7 @@
 //! `tests/cute_host/` checks the same kernel on the CPU, without a GPU.
 #![cfg(feature = "cute")]
 
-use cudarc::driver::CudaDevice;
+use cudarc::driver::{CudaContext, CudaStream};
 use half::f16;
 use kapsl_kernels::cuda_kernels::{
     launch_prefill_attention_cute, launch_prefill_attention_scalar, PrefillAttnParams,
@@ -64,10 +64,10 @@ impl Case {
 
     /// Runs one of the two kernels. `None` means the CuTe kernel declined
     /// (unsupported device or head dim).
-    fn run(&self, device: &Arc<CudaDevice>, cute: bool) -> Option<Vec<f16>> {
-        let q = device.htod_sync_copy(&self.q).unwrap();
-        let k = device.htod_sync_copy(&self.k).unwrap();
-        let v = device.htod_sync_copy(&self.v).unwrap();
+    fn run(&self, device: &Arc<CudaStream>, cute: bool) -> Option<Vec<f16>> {
+        let q = device.clone_htod(&self.q).unwrap();
+        let k = device.clone_htod(&self.k).unwrap();
+        let v = device.clone_htod(&self.v).unwrap();
         let mut out = device.alloc_zeros::<f16>(self.q.len()).unwrap();
         let mut params = PrefillAttnParams {
             out: &mut out,
@@ -87,7 +87,9 @@ impl Case {
         } else {
             launch_prefill_attention_scalar(device, &mut params).unwrap();
         }
-        Some(device.dtoh_sync_copy(&out).unwrap())
+        let host = device.clone_dtoh(&out).unwrap();
+        device.synchronize().unwrap();
+        Some(host)
     }
 
     /// Causal attention output for one (row, head), in f64.
@@ -126,7 +128,9 @@ fn max_abs_diff(a: &[f16], b: &[f16]) -> f32 {
 #[test]
 #[ignore = "needs an NVIDIA GPU (sm_80 or newer for the CuTe kernel)"]
 fn cute_matches_scalar_kernel() {
-    let device = CudaDevice::new(0).expect("no CUDA device");
+    let device = CudaContext::new(0)
+        .expect("no CUDA device")
+        .default_stream();
     // (seq_len, q heads, kv heads, head_dim); lengths straddle the 64-row tiles.
     for (seq_len, hq, hkv, d) in [
         (1, 2, 2, 64),
@@ -155,7 +159,9 @@ fn cute_matches_scalar_kernel() {
 #[test]
 #[ignore = "needs an NVIDIA GPU (sm_80 or newer for the CuTe kernel)"]
 fn cute_handles_long_prompts() {
-    let device = CudaDevice::new(0).expect("no CUDA device");
+    let device = CudaContext::new(0)
+        .expect("no CUDA device")
+        .default_stream();
     let case = Case::new(16_384, 2, 1, 64);
     let Some(out) = case.run(&device, true) else {
         eprintln!("skipped: the CuTe kernel does not support this device");

@@ -61,7 +61,9 @@ mod inner {
     use super::sources::{
         ELEMENTWISE, KV_CACHE, PAGED_ATTENTION, PREFILL_ATTENTION, RMS_NORM, ROPE,
     };
-    use cudarc::driver::{CudaDevice, CudaSlice, CudaView, CudaViewMut, LaunchAsync, LaunchConfig};
+    use cudarc::driver::{
+        CudaSlice, CudaStream, CudaView, CudaViewMut, LaunchConfig, PushKernelArg,
+    };
     use half::f16;
     use std::sync::Arc;
 
@@ -90,7 +92,7 @@ mod inner {
 
     /// Launch the paged attention CUDA kernel.
     pub fn launch_paged_attention(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         params: &mut PagedAttentionParams<'_>,
     ) -> Result<(), String> {
         let func = PAGED_ATTENTION.get_func(device, "paged_attention_v1")?;
@@ -111,24 +113,27 @@ mod inner {
             shared_mem_bytes: shared_bytes,
         };
 
+        let num_q_heads = params.num_q_heads as i32;
+        let num_kv_heads = params.num_kv_heads as i32;
+        let head_dim = params.head_dim as i32;
+        let block_size = params.block_size as i32;
+        let max_blocks_per_seq = params.max_blocks_per_seq as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut *params.out,
-                    params.q,
-                    &params.kv_cache,
-                    params.block_tables,
-                    params.context_lens,
-                    params.scale,
-                    params.num_q_heads as i32,
-                    params.num_kv_heads as i32,
-                    params.head_dim as i32,
-                    params.block_size as i32,
-                    params.max_blocks_per_seq as i32,
-                ),
-            )
-            .map_err(|e| format!("kernel launch failed: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut *params.out)
+                .arg(params.q)
+                .arg(&params.kv_cache)
+                .arg(params.block_tables)
+                .arg(params.context_lens)
+                .arg(&params.scale)
+                .arg(&num_q_heads)
+                .arg(&num_kv_heads)
+                .arg(&head_dim)
+                .arg(&block_size)
+                .arg(&max_blocks_per_seq)
+                .launch(cfg)
+                .map_err(|e| format!("kernel launch failed: {e}"))?;
         }
         Ok(())
     }
@@ -145,7 +150,7 @@ mod inner {
     }
 
     pub fn launch_rms_norm(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         params: &mut RmsNormParams<'_>,
     ) -> Result<(), String> {
         let func = RMS_NORM.get_func(device, "rms_norm")?;
@@ -157,18 +162,17 @@ mod inner {
             block_dim: (threads, 1, 1),
             shared_mem_bytes: shared_bytes,
         };
+        let dim = params.dim as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut *params.out,
-                    &params.input,
-                    params.weight,
-                    params.dim as i32,
-                    params.eps,
-                ),
-            )
-            .map_err(|e| format!("rmsnorm launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut *params.out)
+                .arg(&params.input)
+                .arg(params.weight)
+                .arg(&dim)
+                .arg(&params.eps)
+                .launch(cfg)
+                .map_err(|e| format!("rmsnorm launch: {e}"))?;
         }
         Ok(())
     }
@@ -177,7 +181,7 @@ mod inner {
 
     /// Fused SwiGLU activation: out = silu(gate) * up
     pub fn launch_fused_swiglu(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         out: &mut CudaSlice<f16>,
         gate: &CudaSlice<f16>,
         up: &CudaSlice<f16>,
@@ -192,8 +196,15 @@ mod inner {
             block_dim: (threads, 1, 1),
             shared_mem_bytes: 0,
         };
+        let n = n as i32;
         unsafe {
-            func.launch(cfg, (out, gate, up, n as i32))
+            device
+                .launch_builder(&func)
+                .arg(out)
+                .arg(gate)
+                .arg(up)
+                .arg(&n)
+                .launch(cfg)
                 .map_err(|e| format!("swiglu launch: {e}"))?;
         }
         Ok(())
@@ -212,7 +223,7 @@ mod inner {
     }
 
     pub fn launch_rope(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         params: &mut RopeParams<'_>,
     ) -> Result<(), String> {
         let func = ROPE.get_func(device, "rope_forward")?;
@@ -224,20 +235,22 @@ mod inner {
             block_dim: (half_dim, 1, 1),
             shared_mem_bytes: 0,
         };
+        let num_q_heads = params.num_q_heads as i32;
+        let num_kv_heads = params.num_kv_heads as i32;
+        let head_dim = params.head_dim as i32;
+        let position = params.position as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut *params.q,
-                    &mut *params.k,
-                    params.num_q_heads as i32,
-                    params.num_kv_heads as i32,
-                    params.head_dim as i32,
-                    params.position as i32,
-                    params.theta,
-                ),
-            )
-            .map_err(|e| format!("rope launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut *params.q)
+                .arg(&mut *params.k)
+                .arg(&num_q_heads)
+                .arg(&num_kv_heads)
+                .arg(&head_dim)
+                .arg(&position)
+                .arg(&params.theta)
+                .launch(cfg)
+                .map_err(|e| format!("rope launch: {e}"))?;
         }
         Ok(())
     }
@@ -256,7 +269,7 @@ mod inner {
     }
 
     pub fn launch_kv_write(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         params: &mut KvWriteParams<'_>,
     ) -> Result<(), String> {
         let func = KV_CACHE.get_func(device, "write_kv_to_pool")?;
@@ -266,21 +279,24 @@ mod inner {
             block_dim: (params.head_dim, 1, 1),
             shared_mem_bytes: 0,
         };
+        let physical_block = params.physical_block as i32;
+        let pos_in_block = params.pos_in_block as i32;
+        let num_kv_heads = params.num_kv_heads as i32;
+        let block_size = params.block_size as i32;
+        let head_dim = params.head_dim as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut params.kv_cache,
-                    params.k_vec,
-                    params.v_vec,
-                    params.physical_block as i32,
-                    params.pos_in_block as i32,
-                    params.num_kv_heads as i32,
-                    params.block_size as i32,
-                    params.head_dim as i32,
-                ),
-            )
-            .map_err(|e| format!("kv_write launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut params.kv_cache)
+                .arg(params.k_vec)
+                .arg(params.v_vec)
+                .arg(&physical_block)
+                .arg(&pos_in_block)
+                .arg(&num_kv_heads)
+                .arg(&block_size)
+                .arg(&head_dim)
+                .launch(cfg)
+                .map_err(|e| format!("kv_write launch: {e}"))?;
         }
         Ok(())
     }
@@ -288,7 +304,7 @@ mod inner {
     // ─── Residual Add ───────────────────────────────────────────────────
 
     pub fn launch_residual_add(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         out: &mut CudaSlice<f16>,
         a: &CudaSlice<f16>,
         b: &CudaSlice<f16>,
@@ -303,8 +319,15 @@ mod inner {
             block_dim: (threads, 1, 1),
             shared_mem_bytes: 0,
         };
+        let n = n as i32;
         unsafe {
-            func.launch(cfg, (out, a, b, n as i32))
+            device
+                .launch_builder(&func)
+                .arg(out)
+                .arg(a)
+                .arg(b)
+                .arg(&n)
+                .launch(cfg)
                 .map_err(|e| format!("residual_add launch: {e}"))?;
         }
         Ok(())
@@ -325,7 +348,7 @@ mod inner {
     }
 
     pub fn launch_batch_rope(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut BatchRopeParams<'_>,
     ) -> Result<(), String> {
         let func = ROPE.get_func(device, "batch_rope_forward")?;
@@ -336,20 +359,22 @@ mod inner {
             block_dim: (p.head_dim / 2, 1, 1),
             shared_mem_bytes: 0,
         };
+        let num_q_heads = p.num_q_heads as i32;
+        let num_kv_heads = p.num_kv_heads as i32;
+        let head_dim = p.head_dim as i32;
+        let position_offset = p.position_offset as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut *p.q,
-                    &mut *p.k,
-                    p.num_q_heads as i32,
-                    p.num_kv_heads as i32,
-                    p.head_dim as i32,
-                    p.position_offset as i32,
-                    p.theta,
-                ),
-            )
-            .map_err(|e| format!("batch_rope launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut *p.q)
+                .arg(&mut *p.k)
+                .arg(&num_q_heads)
+                .arg(&num_kv_heads)
+                .arg(&head_dim)
+                .arg(&position_offset)
+                .arg(&p.theta)
+                .launch(cfg)
+                .map_err(|e| format!("batch_rope launch: {e}"))?;
         }
         Ok(())
     }
@@ -374,7 +399,7 @@ mod inner {
     /// head dim) or else the scalar NVRTC kernel. The two agree to within f16
     /// rounding, not bit for bit.
     pub fn launch_prefill_attention(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut PrefillAttnParams<'_>,
     ) -> Result<(), String> {
         #[cfg(feature = "cute")]
@@ -390,7 +415,7 @@ mod inner {
     /// The NVRTC prefill-attention kernel: runs on any CUDA GPU and any head
     /// dim, without tensor cores. Its shared memory grows with `seq_len`.
     pub fn launch_prefill_attention_scalar(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut PrefillAttnParams<'_>,
     ) -> Result<(), String> {
         let func = PREFILL_ATTENTION.get_func(device, "prefill_attention")?;
@@ -402,22 +427,24 @@ mod inner {
             block_dim: (threads, 1, 1),
             shared_mem_bytes: shared,
         };
+        let seq_len = p.seq_len as i32;
+        let num_q_heads = p.num_q_heads as i32;
+        let num_kv_heads = p.num_kv_heads as i32;
+        let head_dim = p.head_dim as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut *p.out,
-                    p.q,
-                    p.k,
-                    p.v,
-                    p.scale,
-                    p.seq_len as i32,
-                    p.num_q_heads as i32,
-                    p.num_kv_heads as i32,
-                    p.head_dim as i32,
-                ),
-            )
-            .map_err(|e| format!("prefill_attn launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut *p.out)
+                .arg(p.q)
+                .arg(p.k)
+                .arg(p.v)
+                .arg(&p.scale)
+                .arg(&seq_len)
+                .arg(&num_q_heads)
+                .arg(&num_kv_heads)
+                .arg(&head_dim)
+                .launch(cfg)
+                .map_err(|e| format!("prefill_attn launch: {e}"))?;
         }
         Ok(())
     }
@@ -438,7 +465,7 @@ mod inner {
     }
 
     pub fn launch_batch_kv_write(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut BatchKvWriteParams<'_>,
     ) -> Result<(), String> {
         let func = KV_CACHE.get_func(device, "batch_kv_write")?;
@@ -448,21 +475,22 @@ mod inner {
             block_dim: (p.head_dim, 1, 1),
             shared_mem_bytes: 0,
         };
+        let num_kv_heads = p.num_kv_heads as i32;
+        let block_size = p.block_size as i32;
+        let head_dim = p.head_dim as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut p.kv_cache,
-                    p.k,
-                    p.v,
-                    p.physical_blocks,
-                    p.pos_in_blocks,
-                    p.num_kv_heads as i32,
-                    p.block_size as i32,
-                    p.head_dim as i32,
-                ),
-            )
-            .map_err(|e| format!("batch_kv_write launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut p.kv_cache)
+                .arg(p.k)
+                .arg(p.v)
+                .arg(p.physical_blocks)
+                .arg(p.pos_in_blocks)
+                .arg(&num_kv_heads)
+                .arg(&block_size)
+                .arg(&head_dim)
+                .launch(cfg)
+                .map_err(|e| format!("batch_kv_write launch: {e}"))?;
         }
         Ok(())
     }
@@ -473,7 +501,7 @@ mod inner {
 #[cfg(feature = "cuda")]
 mod argmax_inner {
     use super::sources::{ARGMAX, ROPE};
-    use cudarc::driver::{CudaDevice, CudaSlice, LaunchAsync, LaunchConfig};
+    use cudarc::driver::{CudaSlice, CudaStream, LaunchConfig, PushKernelArg};
     use half::f16;
     use std::sync::Arc;
 
@@ -485,15 +513,21 @@ mod argmax_inner {
         pub vocab_size: u32,
     }
 
-    pub fn launch_argmax(device: &Arc<CudaDevice>, p: &mut ArgmaxParams<'_>) -> Result<(), String> {
+    pub fn launch_argmax(device: &Arc<CudaStream>, p: &mut ArgmaxParams<'_>) -> Result<(), String> {
         let func = ARGMAX.get_func(device, "argmax_f16")?;
         let cfg = LaunchConfig {
             grid_dim: (1, 1, 1),
             block_dim: (256, 1, 1),
             shared_mem_bytes: 0,
         };
+        let vocab_size = p.vocab_size as i32;
         unsafe {
-            func.launch(cfg, (p.input, &mut *p.output, p.vocab_size as i32))
+            device
+                .launch_builder(&func)
+                .arg(p.input)
+                .arg(&mut *p.output)
+                .arg(&vocab_size)
+                .launch(cfg)
                 .map_err(|e| format!("argmax launch: {e}"))?;
         }
         Ok(())
@@ -515,7 +549,7 @@ mod argmax_inner {
     }
 
     pub fn launch_batch_decode_rope(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut BatchDecodeRopeParams<'_>,
     ) -> Result<(), String> {
         let func = ROPE.get_func(device, "batch_decode_rope")?;
@@ -526,20 +560,21 @@ mod argmax_inner {
             block_dim: (p.head_dim / 2, 1, 1),
             shared_mem_bytes: 0,
         };
+        let num_q_heads = p.num_q_heads as i32;
+        let num_kv_heads = p.num_kv_heads as i32;
+        let head_dim = p.head_dim as i32;
         unsafe {
-            func.launch(
-                cfg,
-                (
-                    &mut *p.q,
-                    &mut *p.k,
-                    p.positions,
-                    p.num_q_heads as i32,
-                    p.num_kv_heads as i32,
-                    p.head_dim as i32,
-                    p.theta,
-                ),
-            )
-            .map_err(|e| format!("batch_decode_rope launch: {e}"))?;
+            device
+                .launch_builder(&func)
+                .arg(&mut *p.q)
+                .arg(&mut *p.k)
+                .arg(p.positions)
+                .arg(&num_q_heads)
+                .arg(&num_kv_heads)
+                .arg(&head_dim)
+                .arg(&p.theta)
+                .launch(cfg)
+                .map_err(|e| format!("batch_decode_rope launch: {e}"))?;
         }
         Ok(())
     }
@@ -555,7 +590,7 @@ mod argmax_inner {
     }
 
     pub fn launch_batch_argmax(
-        device: &Arc<CudaDevice>,
+        device: &Arc<CudaStream>,
         p: &mut BatchArgmaxParams<'_>,
     ) -> Result<(), String> {
         let func = ARGMAX.get_func(device, "batch_argmax_f16")?;
@@ -564,8 +599,14 @@ mod argmax_inner {
             block_dim: (256, 1, 1),
             shared_mem_bytes: 0,
         };
+        let vocab_size = p.vocab_size as i32;
         unsafe {
-            func.launch(cfg, (p.input, &mut *p.output, p.vocab_size as i32))
+            device
+                .launch_builder(&func)
+                .arg(p.input)
+                .arg(&mut *p.output)
+                .arg(&vocab_size)
+                .launch(cfg)
                 .map_err(|e| format!("batch_argmax launch: {e}"))?;
         }
         Ok(())
