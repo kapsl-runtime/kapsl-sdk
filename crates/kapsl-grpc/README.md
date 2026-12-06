@@ -7,7 +7,7 @@ in the embedding runtime, supplied through `EngineFacade` and
 
 ```toml
 [dependencies]
-kapsl-grpc = "0.3.0"
+kapsl-grpc = "0.3.1"
 ```
 
 ## Services
@@ -40,7 +40,7 @@ are outside this API.
 
 The server listener is plaintext HTTP/2. External deployments should terminate
 TLS at an HTTP/2 reverse proxy and provide their runtime authorization policy.
-See the [transport guide](https://github.com/kapsl-runtime/kapsl-sdk/blob/kapsl-grpc-v0.3.0/docs/grpc.md)
+See the [transport guide](https://github.com/kapsl-runtime/kapsl-sdk/blob/kapsl-grpc-v0.3.1/docs/grpc.md)
 for request parameters, encoding rules, limits, and Python client generation.
 
 For a local demonstration without model files, run
