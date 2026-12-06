@@ -195,17 +195,7 @@ pub(crate) fn decode(
     // backend's declared name so reordered KServe inputs retain their meaning.
     if let Some(info) = &model.info {
         if !info.input_names.is_empty() {
-            if info.input_names.len() != inputs.len()
-                || info.input_names.iter().any(|name| !names.contains(name))
-            {
-                return Err(Status::invalid_argument(
-                    "Input names do not match model metadata",
-                ));
-            }
-            let first = inputs
-                .iter()
-                .position(|input| input.name == info.input_names[0])
-                .unwrap();
+            let first = primary_input_index(&info.input_names, &inputs)?;
             inputs.swap(0, first);
         } else if inputs.len() > 1 {
             return Err(Status::failed_precondition(
@@ -233,6 +223,42 @@ pub(crate) fn decode(
         metadata: Some(metadata),
         cancellation: None,
     })
+}
+
+/// Name the SDK clients give the primary input when the caller names none.
+/// The HTTP route's `input` field is positional in the same way.
+const POSITIONAL_INPUT_NAME: &str = "input";
+
+/// Index of the request input that is the model's primary input.
+///
+/// Every declared input must be sent under its declared name, except the
+/// primary input, which may also arrive under [`POSITIONAL_INPUT_NAME`] when
+/// the model declares no input of that name (kapsl-sdk #250: the Python client
+/// sends `input` by default). Any other undeclared name is rejected.
+fn primary_input_index(declared: &[String], inputs: &[NamedTensor]) -> Result<usize, Status> {
+    let mismatch = || {
+        let sent: Vec<&str> = inputs.iter().map(|input| input.name.as_str()).collect();
+        Status::invalid_argument(format!(
+            "Input names do not match model metadata: sent {sent:?}, the model declares {declared:?}"
+        ))
+    };
+    if declared.len() != inputs.len() {
+        return Err(mismatch());
+    }
+    let mut undeclared = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| !declared.contains(&input.name));
+    match (
+        inputs.iter().position(|input| input.name == declared[0]),
+        undeclared.next(),
+    ) {
+        (Some(index), None) => Ok(index),
+        // The primary input's name is the only one missing, so the single
+        // undeclared input stands in for it.
+        (None, Some((index, input))) if input.name == POSITIONAL_INPUT_NAME => Ok(index),
+        _ => Err(mismatch()),
+    }
 }
 
 fn element_count(shape: &[i64]) -> Result<usize, Status> {
@@ -606,5 +632,81 @@ mod tests {
         assert_eq!(result.input.data, [1]);
         assert_eq!(result.additional_inputs[0].name, "secondary");
         assert_eq!(result.additional_inputs[0].tensor.data, [2]);
+    }
+
+    fn model_with_inputs(names: &[&str]) -> Model {
+        let mut model = model();
+        model.info = Some(kapsl_engine_api::EngineModelInfo {
+            input_names: names.iter().map(|name| name.to_string()).collect(),
+            output_names: vec!["output".into()],
+            input_shapes: vec![],
+            output_shapes: vec![],
+            input_dtypes: vec![],
+            output_dtypes: vec![],
+            framework: None,
+            model_version: None,
+            peak_concurrency: None,
+        });
+        model
+    }
+
+    fn request_with(inputs: &[(&str, u8)]) -> ModelInferRequest {
+        ModelInferRequest {
+            inputs: inputs
+                .iter()
+                .map(|(name, _)| InferInputTensor {
+                    name: name.to_string(),
+                    datatype: "UINT8".into(),
+                    shape: vec![1],
+                    ..Default::default()
+                })
+                .collect(),
+            raw_input_contents: inputs.iter().map(|(_, value)| vec![*value]).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_sdk_default_input_name_is_the_primary_input() {
+        // kapsl-sdk #250: the Python client sends `input`; resnet-50 declares
+        // `pixel_values`. HTTP and MCP accepted the same request.
+        let model = model_with_inputs(&["pixel_values"]);
+        let result = decode(&model, request_with(&[("input", 7)])).unwrap();
+        assert_eq!(result.input.data, [7]);
+        assert!(result.additional_inputs.is_empty());
+
+        // With `additional_inputs` under their declared names.
+        let model = model_with_inputs(&["input_ids", "attention_mask"]);
+        let result = decode(&model, request_with(&[("attention_mask", 2), ("input", 1)])).unwrap();
+        assert_eq!(result.input.data, [1]);
+        assert_eq!(result.additional_inputs[0].name, "attention_mask");
+        assert_eq!(result.additional_inputs[0].tensor.data, [2]);
+    }
+
+    #[test]
+    fn input_names_that_cannot_be_resolved_are_rejected() {
+        let model = model_with_inputs(&["input_ids", "attention_mask"]);
+        for inputs in [
+            // Only the SDK's default name stands in for the primary input.
+            vec![("wrong", 1), ("attention_mask", 2)],
+            // The primary input under its own name and under `input` as well.
+            vec![("input_ids", 1), ("input", 2)],
+            // A declared input is missing.
+            vec![("input", 1)],
+            // More inputs than the model declares.
+            vec![("input_ids", 1), ("attention_mask", 2), ("input", 3)],
+        ] {
+            let error = decode(&model, request_with(&inputs)).unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument, "{inputs:?}");
+            assert!(
+                error.message().contains("do not match model metadata"),
+                "{}",
+                error.message()
+            );
+        }
+        // A model that declares `input` itself gets no stand-in.
+        let model = model_with_inputs(&["input", "mask"]);
+        let error = decode(&model, request_with(&[("wrong", 1), ("mask", 2)])).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 }
