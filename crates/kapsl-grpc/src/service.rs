@@ -16,7 +16,7 @@ use crate::{
         ListModelsRequest, ListModelsResponse,
     },
     lifecycle::{parse_timeout, Call},
-    Dependencies, EngineFacade, Model, RequestAuthorizer,
+    Dependencies, EngineFacade, Model, Principal, RequestAuthorizer,
 };
 use grpc_inference_service_server::{GrpcInferenceService, GrpcInferenceServiceServer};
 
@@ -121,6 +121,7 @@ struct Service {
 
 struct PreparedInference {
     call: Call,
+    principal: Principal,
     model: Model,
     request: InferenceRequest,
     request_id: String,
@@ -143,7 +144,14 @@ fn record_received_at(
 }
 
 impl Service {
-    fn begin<T>(&self, request: &Request<T>, method: &'static str) -> Result<Call, Status> {
+    /// Authorize the RPC and open its access record. The principal returned
+    /// is the one the authorizer issued for this RPC; nothing else in this
+    /// crate creates one.
+    fn begin<T>(
+        &self,
+        request: &Request<T>,
+        method: &'static str,
+    ) -> Result<(Call, Principal), Status> {
         let started = request
             .extensions()
             .get::<ReceivedAt>()
@@ -151,7 +159,8 @@ impl Service {
         let mut call = Call::new(method, self.shutdown.clone(), started);
         let result = (|| {
             let authorization = single_metadata(request, "authorization")?;
-            self.dependencies
+            let principal = self
+                .dependencies
                 .authorizer
                 .authorize_reader(authorization, request.remote_addr().map(|addr| addr.ip()))?;
             if self.shutdown.is_cancelled() {
@@ -160,12 +169,12 @@ impl Service {
             if let Some(timeout) = single_metadata(request, "grpc-timeout")? {
                 call.set_timeout(parse_timeout(timeout)?)?;
             }
-            Ok(())
+            Ok(principal)
         })();
-        if let Err(error) = result {
-            return call.result(Err(error));
+        match result {
+            Ok(principal) => Ok((call, principal)),
+            Err(error) => call.result(Err(error)),
         }
-        Ok(call)
     }
 
     fn control<T, R: Message>(
@@ -174,7 +183,8 @@ impl Service {
         method: &'static str,
         f: impl FnOnce(T) -> Result<R, Status>,
     ) -> Result<Response<R>, Status> {
-        let mut call = self.begin(&request, method)?;
+        // Control RPCs do not reach the engine facade on a caller's behalf.
+        let (mut call, _principal) = self.begin(&request, method)?;
         call.result(
             f(request.into_inner())
                 .and_then(|message| checked_message(message, self.max_message_bytes))
@@ -216,9 +226,8 @@ impl Service {
         request: Request<ModelInferRequest>,
         method: &'static str,
     ) -> Result<PreparedInference, Status> {
-        let mut call = self.begin(&request, method)?;
+        let (mut call, principal) = self.begin(&request, method)?;
         let result = (|| {
-            let authorization = single_metadata(&request, "authorization")?.map(str::to_owned);
             let wire = request.into_inner();
             let model = self.model(&wire.model_name, &wire.model_version)?;
             if !model.ready {
@@ -227,10 +236,6 @@ impl Service {
             let output_name = codec::output_name(&model, &wire)?;
             let request_id = wire.id.clone();
             let mut request = codec::decode(&model, wire)?;
-            request.session_id = self
-                .dependencies
-                .authorizer
-                .scope_session_id(request.session_id.as_deref(), authorization.as_deref());
             if let Some(timeout) = request
                 .metadata
                 .as_ref()
@@ -246,6 +251,7 @@ impl Service {
                 call.activate();
                 Ok(PreparedInference {
                     call,
+                    principal,
                     model,
                     request,
                     request_id,
@@ -340,6 +346,7 @@ impl GrpcInferenceService for Service {
     ) -> Result<Response<ModelInferResponse>, Status> {
         let PreparedInference {
             mut call,
+            principal,
             model,
             request,
             request_id,
@@ -350,7 +357,7 @@ impl GrpcInferenceService for Service {
                 let packet = self
                     .dependencies
                     .engine
-                    .infer(model.id, request)
+                    .infer(&principal, model.id, request)
                     .await
                     .map_err(engine_status)?;
                 codec::encode(&model, request_id, output_name, packet)
@@ -393,6 +400,7 @@ impl KapslInference for Service {
     ) -> Result<Response<Self::InferStreamStream>, Status> {
         let PreparedInference {
             mut call,
+            principal,
             model,
             request,
             request_id,
@@ -402,7 +410,7 @@ impl KapslInference for Service {
             .wait(async {
                 self.dependencies
                     .engine
-                    .infer_stream(model.id, request)
+                    .infer_stream(&principal, model.id, request)
                     .await
                     .map_err(engine_status)
             })
