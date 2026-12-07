@@ -2,9 +2,18 @@
 
 Configure the token for the selected listener. `KapslHttpClient`,
 `KapslGrpcClient` and `AsyncKapslGrpcClient` use public API tokens (role tokens
-or API keys) through the engine's shared authorization adapter. Native TCP
-uses the separately configured `KAPSL_TCP_AUTH_TOKEN`. Local socket and
-shared-memory access follow their transport's local access policy.
+or API keys) through the engine's shared authorization module. Local socket
+and shared-memory access follow their transport's local access policy.
+
+What native TCP accepts depends on the engine:
+
+| Engine | Native TCP accepts |
+|--------|--------------------|
+| 0.3.1 and earlier | only the separately configured `KAPSL_TCP_AUTH_TOKEN`; loopback is open when it is not set |
+| later | a public API token with at least **reader** role, and `KAPSL_TCP_AUTH_TOKEN` when the operator set one. Loopback is open only while the engine's API authentication is disabled |
+
+On a later engine a client that sends its API token over native TCP or a local
+socket sees the same sessions as over HTTP and gRPC with that token.
 
 ## Setting the token
 
@@ -62,7 +71,10 @@ See the [kapsl-runtime Authentication guide](https://kapsl.ai/docs/engine/authen
 
 ## Local (unauthenticated) deployments
 
-If the runtime is running without authentication (local-only mode), you do not need a token:
+If the runtime is running without authentication (local-only mode), you do not need a token.
+Once the runtime has a role token or an active API key, engines after 0.3.1 also
+require a token on loopback native TCP; a local socket or shared memory still
+needs none:
 
 ```python
 # No api_token needed for an unauthenticated local runtime
@@ -86,7 +98,8 @@ client = KapslClient(
 ## Error handling
 
 A missing or invalid native TCP token raises `RuntimeError` with the message
-`Unauthorized`. gRPC returns `grpc.StatusCode.UNAUTHENTICATED` through
+`Unauthorized`; engines after 0.3.1 answer `Forbidden` for a token without
+reader access. gRPC returns `grpc.StatusCode.UNAUTHENTICATED` through
 `grpc.RpcError` (or `grpc.aio.AioRpcError` for asynchronous calls).
 `KapslHttpClient` raises `KapslHttpError` with `status` 401 for a missing or
 invalid token and 403 for a token without the required role, or for a
