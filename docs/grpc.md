@@ -59,9 +59,14 @@ integer), `priority` (integer 0–255), `force_cpu` (boolean), `max_new_tokens`,
 `top_p`, `repetition_penalty` (double). Unknown parameters and all tensor-level
 parameters are rejected. Credentials belong in `authorization` metadata.
 
-Every RPC, including health and discovery, invokes the authorizer. It receives
-the actual connection peer address. Session IDs are transformed by the
-runtime's authorizer before they reach inference.
+Every RPC, including health and discovery, invokes the authorizer once. It
+receives the `authorization` metadata value and the actual connection peer
+address, and returns a `Principal`: an opaque wrapper around the runtime's own
+identity type. The server passes that principal, unchanged, to
+`EngineFacade::infer` and `infer_stream` together with the `session_id` the
+client sent. The runtime scopes the session to the principal there, so two
+credentials that send the same `session_id` do not share a session. The crate
+does not read credentials for any other purpose.
 
 The earlier of `grpc-timeout` and `timeout_ms` applies to both inference startup
 and the entire response stream. Deadline expiry, client disconnect/cancellation,

@@ -7,7 +7,9 @@ use kapsl_engine_api::{
     BinaryTensorPacket, EngineError, EngineMetrics, EngineModelInfo, EngineStream,
     InferenceRequest, Priority, ReplicaScheduler, TensorDtype,
 };
-use kapsl_grpc::{tonic::Status, EngineFacade, GrpcServerConfig, Model, RequestAuthorizer};
+use kapsl_grpc::{
+    tonic::Status, EngineFacade, GrpcServerConfig, Model, Principal, RequestAuthorizer,
+};
 use std::{
     collections::HashMap,
     fs::{File, OpenOptions},
@@ -132,6 +134,18 @@ impl ReplicaScheduler for Echo {
 
 struct Facade(HashMap<u32, Arc<dyn ReplicaScheduler + Send + Sync>>);
 
+/// The identity `Authorizer` issues: the namespace its sessions live in.
+struct Caller(&'static str);
+
+/// Scope the client's session id to the caller, as a runtime does.
+fn scoped(principal: &Principal, mut request: InferenceRequest) -> InferenceRequest {
+    let caller = principal
+        .downcast_ref::<Caller>()
+        .expect("principal issued by this server's authorizer");
+    request.session_id = request.session_id.map(|s| format!("{}:{s}", caller.0));
+    request
+}
+
 #[async_trait::async_trait]
 impl EngineFacade for Facade {
     fn models(&self) -> Vec<Model> {
@@ -179,9 +193,11 @@ impl EngineFacade for Facade {
 
     async fn infer(
         &self,
+        principal: &Principal,
         id: u32,
         request: InferenceRequest,
     ) -> Result<BinaryTensorPacket, EngineError> {
+        let request = scoped(principal, request);
         let priority = match request.metadata.as_ref().and_then(|m| m.priority) {
             Some(0) => Priority::LatencyCritical,
             _ => Priority::Throughput,
@@ -196,9 +212,11 @@ impl EngineFacade for Facade {
 
     async fn infer_stream(
         &self,
+        principal: &Principal,
         id: u32,
         request: InferenceRequest,
     ) -> Result<kapsl_grpc::EngineStream, EngineError> {
+        let request = scoped(principal, request);
         let priority = match request.metadata.as_ref().and_then(|m| m.priority) {
             Some(0) => Priority::LatencyCritical,
             _ => Priority::Throughput,
@@ -214,15 +232,16 @@ impl EngineFacade for Facade {
 
 struct Authorizer;
 impl RequestAuthorizer for Authorizer {
-    fn authorize_reader(&self, token: Option<&str>, peer: Option<IpAddr>) -> Result<(), Status> {
+    fn authorize_reader(
+        &self,
+        token: Option<&str>,
+        peer: Option<IpAddr>,
+    ) -> Result<Principal, Status> {
         if peer.is_some_and(|p| p.is_loopback()) && token == Some("Bearer sdk-test-token") {
-            Ok(())
+            Ok(Principal::new(Caller("test")))
         } else {
             Err(Status::unauthenticated("Invalid token"))
         }
-    }
-    fn scope_session_id(&self, session: Option<&str>, _: Option<&str>) -> Option<String> {
-        session.map(|s| format!("test:{s}"))
     }
 }
 
