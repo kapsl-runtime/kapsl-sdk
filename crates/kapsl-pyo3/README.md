@@ -66,6 +66,14 @@ with `infer(shape, dtype, data, *, model_id=0)`. All tensor clients return bytes
 objects on native/gRPC clients. SHM uses request-owned response mailboxes and
 shared allocation leases to isolate concurrent requests.
 
+## Version 0.3.1
+
+Documentation release: the client code and the protocols are those of
+0.3.0. The native transport is built from `kapsl-communication` 0.6.1,
+which changed on the server side only. The notes on native authentication
+under [Version 0.2.0 migration](#version-020-migration) describe engines
+after 0.3.1.
+
 ## Version 0.3.0
 
 Adds `KapslHttpClient` and its typed results. Native, SHM, hybrid and gRPC

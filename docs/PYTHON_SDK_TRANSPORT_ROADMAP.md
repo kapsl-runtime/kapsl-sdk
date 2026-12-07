@@ -1,6 +1,6 @@
 # Python SDK transport status
 
-Python 0.2.0 and 0.3.0 use the current native transport (request envelope
+Python 0.2.0 through 0.3.1 use the current native transport (request envelope
 version 1, now in `kapsl-communication` 0.6.1) and SHM version 3, supported
 by engine 0.2.8 and later. See the [migration guide](python-sdk-0.2.md) for
 the supported client/server pair. Old request formats are rejected; no legacy

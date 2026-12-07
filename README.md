@@ -19,6 +19,14 @@ introduced the current transport protocols. Older native request layouts and
 SHM protocols are rejected. Coming from 0.1.x, see the
 [0.2.0 migration guide](docs/python-sdk-0.2.md).
 
+## What's new in 0.3.1
+
+Version 0.3.1 is a documentation release. The client code and the native,
+SHM, hybrid, gRPC and HTTP protocols are those of 0.3.0, so existing code
+needs no change and the supported engines are the same. What changed is this
+page: [Authentication](#authentication) now says how engines after 0.3.1
+treat the `api_token` that `KapslClient` sends with native requests.
+
 ## What's new in 0.3.0
 
 Version 0.3.0 adds `KapslHttpClient`, a standard-library HTTP client for the
