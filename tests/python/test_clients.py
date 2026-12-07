@@ -14,6 +14,8 @@ import kapsl_sdk
 from kapsl_sdk import KapslClient, KapslGrpcClient, AsyncKapslGrpcClient, Tensor
 
 TOKEN = "sdk-test-token"
+OTHER_TOKEN = "sdk-other-token"
+NO_READ_TOKEN = "sdk-no-read-token"
 DATA = struct.pack("<2f", 1.25, -3.5)
 
 
@@ -23,6 +25,13 @@ def native(server, **kwargs):
 
 def rpc(server, **kwargs):
     return KapslGrpcClient(server["grpc"], api_token=TOKEN, **kwargs)
+
+
+def authorized(server, token):
+    """A native TCP listener that asks an authorizer about every request, as
+    engines after 0.3.1 do. The fixture serves each request as the caller
+    its token names and puts that caller in front of the session ID."""
+    return KapslClient("tcp://" + server["auth_tcp"], api_token=token)
 
 
 @pytest.mark.parametrize("make_client", [native, rpc])
@@ -77,6 +86,44 @@ def test_native_tcp_preserves_authentication_metadata(server):
                 client.infer(model_id, [2], "float32", DATA)
         with pytest.raises(RuntimeError, match="Unauthorized"):
             next(client.infer_stream(7, [2], "float32", DATA))
+
+
+def test_native_requests_are_served_as_the_caller_their_token_names(server):
+    for token, caller in ((TOKEN, "test"), (OTHER_TOKEN, "other")):
+        with authorized(server, token) as client:
+            output = json.loads(client.infer(
+                11, [2], "float32", DATA, session_id="shared", request_id="as-" + caller,
+            ))
+            assert output["session_id"] == caller + ":shared"
+            assert output["metadata"]["auth_token"] == token
+            packets = list(client.infer_stream(11, [2], "float32", DATA, session_id="shared"))
+            assert [json.loads(p)["session_id"] for p in packets] == [caller + ":shared"] * 2
+            assert client.infer_tensor(7, [2], "float32", DATA) == (DATA, [2], "float32")
+
+
+@pytest.mark.parametrize("token, reason", [
+    (None, "Unauthorized"), ("wrong", "Unauthorized"), (NO_READ_TOKEN, "Forbidden"),
+])
+def test_native_authorizer_refusals_name_their_reason(server, token, reason):
+    with authorized(server, token) as client:
+        # The refusal comes before the model lookup, so an unknown model
+        # gets the same answer.
+        for model_id in (7, 999):
+            with pytest.raises(RuntimeError, match=reason):
+                client.infer(model_id, [2], "float32", DATA)
+        with pytest.raises(RuntimeError, match=reason):
+            next(client.infer_stream(7, [2], "float32", DATA))
+
+
+def test_local_socket_with_an_authorizer_needs_no_token_and_honours_one(server):
+    for token, caller in ((None, "local"), (OTHER_TOKEN, "other")):
+        with KapslClient(socket_path=server["auth_socket"], api_token=token) as client:
+            output = json.loads(client.infer(11, [2], "float32", DATA, session_id="shared"))
+            assert output["session_id"] == caller + ":shared"
+            assert list(client.infer_stream(7, [2], "float32", DATA)) == [DATA, DATA]
+    with KapslClient(socket_path=server["auth_socket"], api_token=NO_READ_TOKEN) as client:
+        with pytest.raises(RuntimeError, match="Forbidden"):
+            client.infer(7, [2], "float32", DATA)
 
 
 def test_released_python_request_is_rejected_without_metadata_fallback(server):
