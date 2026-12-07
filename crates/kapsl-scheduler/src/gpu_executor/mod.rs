@@ -349,46 +349,18 @@ impl GpuExecutor {
 
                 if let Some(mut req) = self.low_priority_queue.pop_nowait() {
                     let engine = self.engine.clone();
-                    // Continuous/delegated backends multiplex internally or
-                    // elsewhere, so hand each request over immediately rather
-                    // than holding it back to build a serial `infer_batch`
-                    // group. The legacy throughput-only micro-batch fallback is
-                    // kept only for explicitly non-batching backends.
-                    if continuous_batches
-                        || delegated_batches
-                        || request_coalescing
-                        || self.max_micro_batch <= 1
-                        || self.queue_delay.is_zero()
-                    {
-                        if forwards_priority {
-                            Self::stamp_priority(&mut req, Priority::Throughput);
-                        }
-                        Self::dispatch_single(engine, req, self.in_flight.clone());
-                        continue;
+                    // Hand each request over on its own, as on the
+                    // latency-critical path. Continuous/delegated backends
+                    // multiplex internally or elsewhere. A backend that does
+                    // not coalesce has no real `infer_batch`: grouping its
+                    // requests would only hold them for `queue_delay`, run the
+                    // group serially on one thread through the default
+                    // `infer_batch`, and fail the whole group when one request
+                    // fails.
+                    if forwards_priority {
+                        Self::stamp_priority(&mut req, Priority::Throughput);
                     }
-
-                    let mut batch = Vec::with_capacity(self.max_micro_batch);
-                    batch.push(req);
-                    let deadline = Instant::now() + self.queue_delay;
-
-                    while batch.len() < self.max_micro_batch {
-                        if self.high_priority_queue.len() > 0 {
-                            break;
-                        }
-
-                        let now = Instant::now();
-                        if now >= deadline {
-                            break;
-                        }
-
-                        let remaining = deadline.saturating_duration_since(now);
-                        match self.low_priority_queue.pop_timeout(remaining).await {
-                            Some(next_req) => batch.push(next_req),
-                            None => break,
-                        }
-                    }
-
-                    Self::dispatch_batch(engine, batch, self.in_flight.clone());
+                    Self::dispatch_single(engine, req, self.in_flight.clone());
                     continue;
                 }
             }
