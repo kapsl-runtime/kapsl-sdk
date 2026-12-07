@@ -648,3 +648,38 @@ fn a_disagreement_between_the_ordinal_map_and_the_llama_name_is_refused() {
         "{error}"
     );
 }
+
+// kapsl-engine #360: Mistral 7B Q4_K_M on a CPU that repacks Q4_K. The mapped
+// buffer spans about the whole file and the CPU_REPACK copy comes on top.
+#[test]
+fn host_weights_mmap_plus_repack_count_once() {
+    let file_tensors = 4_368_438_976u64;
+    let mapped_range = 4_372_812_000u64;
+    let repack = 3_358_879_520u64;
+    assert_eq!(
+        host_weights_counted_once(mapped_range + repack, file_tensors, 0),
+        file_tensors
+    );
+}
+
+#[test]
+fn host_weights_below_the_model_size_are_kept() {
+    // no repack (or --no-mmap): one copy of each weight, reported as is
+    assert_eq!(host_weights_counted_once(4_000, 4_368, 0), 4_000);
+    // full offload: only token_embd and a few norms stay on the host
+    assert_eq!(host_weights_counted_once(300, 4_368, 4_068), 300);
+}
+
+#[test]
+fn host_weights_with_partial_offload_exclude_device_layers() {
+    // 20 of 32 layers on the GPU, the mapped range still spans the file
+    assert_eq!(host_weights_counted_once(4_372, 4_368, 2_700), 1_668);
+}
+
+#[test]
+fn host_weights_with_unknown_or_inconsistent_sizes_are_unchanged() {
+    assert_eq!(host_weights_counted_once(7_731, 0, 0), 7_731);
+    // devices already hold the whole model or more (padding): no guess
+    assert_eq!(host_weights_counted_once(500, 4_368, 4_368), 500);
+    assert_eq!(host_weights_counted_once(500, 4_368, 5_000), 500);
+}

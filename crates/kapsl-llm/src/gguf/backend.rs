@@ -2,8 +2,8 @@
 
 #[cfg(feature = "gguf")]
 use crate::gguf_placement::{
-    allocation_id_for, engine_devices, place_bytes, plan_rows, DeviceBytes, EngineDeviceInfo,
-    LlamaDeviceInfo, LlamaDeviceKind, PlacementReport, PlanInput,
+    allocation_id_for, engine_devices, host_weights_counted_once, place_bytes, plan_rows,
+    DeviceBytes, EngineDeviceInfo, LlamaDeviceInfo, LlamaDeviceKind, PlacementReport, PlanInput,
 };
 #[cfg(feature = "gguf")]
 use crate::gguf_sequence_admission::{GgufSequenceAdmission, RequestAdmission, RequestGuard};
@@ -4160,12 +4160,28 @@ fn actual_gguf_placement(
             ))
         })
         .collect();
+    let device_weights = weights
+        .iter()
+        .map(|(_, bytes)| *bytes)
+        .fold(0u64, u64::saturating_add);
+    let model_tensor_bytes = model.size();
+    let host_weights =
+        host_weights_counted_once(context.host.0, model_tensor_bytes, device_weights);
+    if host_weights < context.host.0 {
+        log::info!(
+            "[gguf] host weights counted once: {} -> {} bytes (model tensors {}, on devices {})",
+            context.host.0,
+            host_weights,
+            model_tensor_bytes,
+            device_weights
+        );
+    }
     let report = place_bytes(
         &devices,
         &engine_devices(),
         Some(device_id),
         &per_device,
-        context.host,
+        (host_weights, context.host.1, context.host.2),
     );
     for warning in &report.warnings {
         log::warn!("[gguf] {warning}");
