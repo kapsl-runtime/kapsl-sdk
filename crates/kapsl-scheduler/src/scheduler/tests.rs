@@ -985,6 +985,53 @@ async fn test_gpu_executor_never_coalesces_self_batching_backend() {
 }
 
 #[tokio::test]
+async fn test_gpu_executor_dispatches_throughput_singly_for_non_batching_backend() {
+    use crate::gpu_executor::{GpuExecutor, WorkQueue};
+    use std::time::Duration;
+
+    // max_batch() == 1 and no self-batching: the policy is `none`. Throughput
+    // requests used to be held for queue_delay and grouped into one serial
+    // `infer_batch` call that failed as a whole; each must run on its own.
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let engine: EngineHandle = Arc::new(BatchRecordingEngine::new(calls.clone(), 1));
+
+    let high = WorkQueue::new(64);
+    let low = WorkQueue::new(64);
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    // A micro-batch size and queue delay that would have formed a group.
+    let executor = GpuExecutor::new(high.clone(), low.clone(), engine, 4, 50, in_flight);
+
+    let mut receivers = Vec::new();
+    for _ in 0..4 {
+        let (response_tx, response_rx) = oneshot::channel();
+        low.push_block(Request {
+            input: make_inference_request(None),
+            response_tx,
+        })
+        .await;
+        receivers.push(response_rx);
+    }
+
+    tokio::spawn(executor.run());
+
+    for rx in receivers {
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("executor did not respond in time")
+            .expect("response channel dropped")
+            .expect("inference failed");
+    }
+
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![1, 1, 1, 1],
+        "a non-batching backend must get each throughput request on its own, got {:?}",
+        recorded
+    );
+}
+
+#[tokio::test]
 async fn test_gpu_executor_admission_gates_saturated_self_batching_backend() {
     use crate::gpu_executor::{GpuExecutor, WorkQueue};
     use std::sync::atomic::Ordering;
