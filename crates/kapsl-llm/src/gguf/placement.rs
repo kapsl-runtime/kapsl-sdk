@@ -495,6 +495,31 @@ pub fn place_bytes(
     }
 }
 
+/// Host-resident weight bytes with every weight counted once.
+///
+/// llama.cpp's buffer accounting can count a weight twice on the host. A model
+/// loaded with mmap keeps one mapped buffer the size of its mapped range, which
+/// spans from the first to the last tensor still read through the mapping
+/// (`token_embd` near the start of the file, `output` near the end). On CPUs that
+/// repack weights (Q4_0, Q4_K, IQ4_NL on AVX2/AVX-512/NEON), the repacked tensors
+/// also live in an anonymous `CPU_REPACK` buffer, while their file pages stay inside
+/// that mapped range as page cache. Mistral 7B Q4_K_M (a 4.37 GB file) reported
+/// 7.73 GB of host weights this way, and a 16 GB host refused it (kapsl-engine
+/// #360). A weight is never resident more than once in a way the kernel cannot drop,
+/// so the host share is capped at the model's tensor bytes not held by a device.
+/// An unknown model size (0), or devices that already report the whole model or
+/// more, leave the reported value unchanged: the cap would only guess then.
+pub fn host_weights_counted_once(
+    reported_host: u64,
+    model_tensor_bytes: u64,
+    device_weights: u64,
+) -> u64 {
+    if model_tensor_bytes == 0 || device_weights >= model_tensor_bytes {
+        return reported_host;
+    }
+    reported_host.min(model_tensor_bytes.saturating_sub(device_weights))
+}
+
 /// Inputs for planning before the model is loaded.
 #[derive(Debug, Clone, Copy)]
 pub struct PlanInput {
