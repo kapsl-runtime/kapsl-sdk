@@ -1,5 +1,6 @@
 //! Authenticated TCP server for remote inference clients.
 
+use crate::ipc::access::{Access, Peer, PrincipalSchedulerLookup, RequestAuthorizer};
 use crate::transport::{TransportError, TransportServer};
 use async_trait::async_trait;
 use kapsl_engine_api::ReplicaScheduler;
@@ -12,8 +13,7 @@ use tokio::net::TcpListener;
 pub struct TcpServer {
     bind_addr: String,
     port: u16,
-    scheduler_lookup: crate::ipc::server::SchedulerLookup,
-    auth_token: Option<Arc<str>>,
+    access: Access,
 }
 
 impl TcpServer {
@@ -36,8 +36,32 @@ impl TcpServer {
         Self {
             bind_addr: bind_addr.to_string(),
             port,
-            scheduler_lookup,
-            auth_token: None,
+            access: Access::fixed(scheduler_lookup),
+        }
+    }
+
+    /// Construct a TCP server whose requests are admitted by the embedding
+    /// runtime's authorizer.
+    ///
+    /// Every request reaches `authorizer` with the credential it carried and
+    /// [`Peer::Tcp`] of the connection, before it is dispatched.
+    /// `scheduler_lookup` receives the principal the authorizer issued for
+    /// that request.
+    ///
+    /// The listener may bind a non-loopback address: who is admitted from
+    /// where is the authorizer's decision, so it must refuse remote peers that
+    /// present no credential it accepts. Protocol-native OpenAI operations
+    /// stay disabled on non-loopback plaintext TCP.
+    pub fn new_with_authorizer(
+        bind_addr: &str,
+        port: u16,
+        authorizer: Arc<dyn RequestAuthorizer>,
+        scheduler_lookup: PrincipalSchedulerLookup,
+    ) -> Self {
+        Self {
+            bind_addr: bind_addr.to_string(),
+            port,
+            access: Access::delegated(authorizer, scheduler_lookup),
         }
     }
 
@@ -45,10 +69,15 @@ impl TcpServer {
     /// server. A non-loopback listener is rejected unless this is configured.
     /// Protocol-native OpenAI operations remain disabled on non-loopback
     /// plaintext TCP even when native tensor inference is authenticated.
+    ///
+    /// A server built with [`Self::new_with_authorizer`] ignores this: its
+    /// authorizer decides, and a fixed token is never combined with it.
     pub fn with_auth_token(mut self, auth_token: impl Into<String>) -> Self {
         let auth_token = auth_token.into();
-        if !auth_token.is_empty() {
-            self.auth_token = Some(Arc::from(auth_token));
+        if !auth_token.is_empty() && !self.access.set_fixed_token(Arc::from(auth_token)) {
+            log::warn!(
+                "Ignoring the fixed native TCP token: this server's request authorizer decides"
+            );
         }
         self
     }
@@ -56,11 +85,16 @@ impl TcpServer {
     async fn run_internal(&self) -> std::io::Result<()> {
         let addr = format!("{}:{}", self.bind_addr, self.port);
         let listener = TcpListener::bind(&addr).await?;
-        let bind_ip = listener.local_addr()?.ip();
-        validate_tcp_exposure(bind_ip, self.auth_token.is_some())?;
+        self.serve(listener).await
+    }
+
+    /// Accept and serve connections on a bound listener.
+    pub(crate) async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
+        let addr = listener.local_addr()?;
+        let bind_ip = addr.ip();
+        validate_tcp_exposure(bind_ip, self.access.checks_requests())?;
         let wire_policy = openai_wire_policy(bind_ip);
-        let scheduler_lookup = self.scheduler_lookup.clone();
-        let auth_token = self.auth_token.clone();
+        let access = self.access.clone();
 
         log::info!("TCP Server listening on {}", addr);
         log::info!("TCP Server bound to {}", addr);
@@ -73,17 +107,17 @@ impl TcpServer {
 
         loop {
             let (stream, peer_addr) = listener.accept().await?;
-            let scheduler_lookup = scheduler_lookup.clone();
-            let auth_token = auth_token.clone();
+            let access = access.clone();
+            let peer = Peer::Tcp(peer_addr.ip().to_canonical());
 
             log::info!("New TCP connection from {}", peer_addr);
 
             tokio::spawn(async move {
                 if let Err(e) = crate::ipc::server::handle_connection_with_wire_policy(
                     stream,
-                    scheduler_lookup,
+                    access,
+                    peer,
                     None,
-                    auth_token,
                     wire_policy,
                 )
                 .await

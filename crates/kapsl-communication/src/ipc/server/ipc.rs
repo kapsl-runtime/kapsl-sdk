@@ -1,5 +1,6 @@
 //! Platform-native IPC server and inference request dispatch.
 
+use crate::ipc::access::{Access, Peer, PrincipalSchedulerLookup, RequestAuthorizer};
 use crate::ipc::protocol::{
     HybridRequest, HybridResponse, HYBRID_SHM_PROTOCOL_VERSION, OP_HYBRID_INFER, OP_INFER,
     OP_INFER_STREAM, OP_OPENAI_WIRE, OP_OPENAI_WIRE_STREAM, STATUS_ERR, STATUS_OK,
@@ -271,25 +272,12 @@ where
     }
 }
 
-fn check_auth(request: &InferenceRequest, expected: Option<&str>) -> Option<String> {
-    check_presented_auth(
-        request
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.auth_token.as_deref()),
-        expected,
-    )
-}
-
-fn check_presented_auth(presented: Option<&str>, expected: Option<&str>) -> Option<String> {
-    let Some(expected_token) = expected else {
-        return None; // auth not configured — allow all
-    };
-    if presented != Some(expected_token) {
-        Some("Unauthorized".to_string())
-    } else {
-        None
-    }
+/// The credential a tensor inference request carried, if any.
+fn inference_credential(request: &InferenceRequest) -> Option<&str> {
+    request
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.auth_token.as_deref())
 }
 
 fn request_priority(request: &InferenceRequest, default: Priority) -> Priority {
@@ -427,9 +415,8 @@ fn inference_decode_message(error: CodecError) -> String {
 
 pub struct IpcServer {
     socket_path: String,
-    scheduler_lookup: SchedulerLookup,
+    access: Access,
     hybrid_memory: Option<Arc<dyn HybridMemory>>,
-    auth_token: Option<Arc<str>>,
 }
 
 impl IpcServer {
@@ -457,9 +444,38 @@ impl IpcServer {
     ) -> Self {
         Self {
             socket_path: socket_path.to_string(),
-            scheduler_lookup,
+            access: Access::fixed(scheduler_lookup),
             hybrid_memory,
-            auth_token: None,
+        }
+    }
+
+    /// Construct a socket/named-pipe server whose requests are admitted by the
+    /// embedding runtime's authorizer.
+    ///
+    /// Every request reaches `authorizer` with [`Peer::Local`] and the
+    /// credential it carried, before it is dispatched. `scheduler_lookup`
+    /// receives the principal the authorizer issued for that request.
+    pub fn new_socket_with_authorizer(
+        socket_path: &str,
+        authorizer: Arc<dyn RequestAuthorizer>,
+        scheduler_lookup: PrincipalSchedulerLookup,
+    ) -> Self {
+        Self::new_with_authorizer_and_hybrid_memory(socket_path, authorizer, scheduler_lookup, None)
+    }
+
+    /// As [`Self::new_socket_with_authorizer`], with an optional
+    /// transport-neutral hybrid-memory adapter. A hybrid request has no
+    /// credential field, so the authorizer sees it without one.
+    pub fn new_with_authorizer_and_hybrid_memory(
+        socket_path: &str,
+        authorizer: Arc<dyn RequestAuthorizer>,
+        scheduler_lookup: PrincipalSchedulerLookup,
+        hybrid_memory: Option<Arc<dyn HybridMemory>>,
+    ) -> Self {
+        Self {
+            socket_path: socket_path.to_string(),
+            access: Access::delegated(authorizer, scheduler_lookup),
+            hybrid_memory,
         }
     }
 
@@ -488,9 +504,27 @@ impl IpcServer {
         Self::new_with_lookup_and_hybrid_memory(socket_path, scheduler_lookup, hybrid_memory)
     }
 
+    /// As [`Self::new_socket_with_authorizer`], with optional shared-memory
+    /// tensor transfer.
+    #[cfg(feature = "hybrid")]
+    pub fn new_with_authorizer(
+        socket_path: &str,
+        authorizer: Arc<dyn RequestAuthorizer>,
+        scheduler_lookup: PrincipalSchedulerLookup,
+        shm_manager: Option<Arc<ShmManager>>,
+    ) -> Self {
+        let hybrid_memory = shm_manager
+            .map(|manager| Arc::new(ShmHybridMemory::new(manager)) as Arc<dyn HybridMemory>);
+        Self::new_with_authorizer_and_hybrid_memory(
+            socket_path,
+            authorizer,
+            scheduler_lookup,
+            hybrid_memory,
+        )
+    }
+
     async fn run_internal(&self) -> std::io::Result<()> {
-        let scheduler_lookup = self.scheduler_lookup.clone();
-        let auth_token = self.auth_token.clone();
+        let access = self.access.clone();
 
         #[cfg(unix)]
         {
@@ -517,14 +551,11 @@ impl IpcServer {
 
             loop {
                 let (stream, _) = listener.accept().await?;
-                let scheduler_lookup = scheduler_lookup.clone();
+                let access = access.clone();
                 let hybrid_memory = self.hybrid_memory.clone();
-                let auth_token = auth_token.clone();
 
                 tokio::spawn(async move {
-                    if let Err(e) =
-                        handle_connection(stream, scheduler_lookup, hybrid_memory, auth_token).await
-                    {
+                    if let Err(e) = handle_connection(stream, access, hybrid_memory).await {
                         log::error!("Connection error: {}", e);
                     }
                 });
@@ -537,14 +568,11 @@ impl IpcServer {
                 let server = ServerOptions::new().create(&self.socket_path)?;
 
                 server.connect().await?;
-                let scheduler_lookup = scheduler_lookup.clone();
+                let access = access.clone();
                 let hybrid_memory = self.hybrid_memory.clone();
-                let auth_token = auth_token.clone();
 
                 tokio::spawn(async move {
-                    if let Err(e) =
-                        handle_connection(server, scheduler_lookup, hybrid_memory, auth_token).await
-                    {
+                    if let Err(e) = handle_connection(server, access, hybrid_memory).await {
                         log::error!("Connection error: {}", e);
                     }
                 });
@@ -571,30 +599,32 @@ impl TransportServer for IpcServer {
     }
 }
 
+/// Serve one local socket or pipe connection.
 pub(crate) async fn handle_connection<T>(
     connection: T,
-    scheduler_lookup: SchedulerLookup,
+    access: Access,
     hybrid_memory: Option<Arc<dyn HybridMemory>>,
-    auth_token: Option<Arc<str>>,
 ) -> std::io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     handle_connection_with_wire_policy(
         connection,
-        scheduler_lookup,
+        access,
+        Peer::Local,
         hybrid_memory,
-        auth_token,
         OpenAiWireTransportPolicy::Local,
     )
     .await
 }
 
+/// Serve one connection. Each request is admitted through `access` before a
+/// scheduler is looked up for it.
 pub(crate) async fn handle_connection_with_wire_policy<T>(
     mut connection: T,
-    scheduler_lookup: SchedulerLookup,
+    access: Access,
+    peer: Peer,
     hybrid_memory: Option<Arc<dyn HybridMemory>>,
-    auth_token: Option<Arc<str>>,
     wire_policy: OpenAiWireTransportPolicy,
 ) -> std::io::Result<()>
 where
@@ -645,14 +675,15 @@ where
                         continue;
                     }
                 };
-                if let Some(error) =
-                    check_presented_auth(envelope.auth_token.as_deref(), auth_token.as_deref())
-                {
-                    write_error_response(&mut connection, &error).await?;
-                    continue;
-                }
+                let caller = match access.authorize(envelope.auth_token.as_deref(), peer) {
+                    Ok(caller) => caller,
+                    Err(message) => {
+                        write_error_response(&mut connection, message).await?;
+                        continue;
+                    }
+                };
                 let mut request = envelope.request;
-                let scheduler = match scheduler_lookup(model_id) {
+                let scheduler = match caller.scheduler(model_id) {
                     Some(scheduler) => scheduler,
                     None => {
                         write_error_response(
@@ -748,14 +779,15 @@ where
                         continue;
                     }
                 };
-                if let Some(error) =
-                    check_presented_auth(envelope.auth_token.as_deref(), auth_token.as_deref())
-                {
-                    write_error_response(&mut connection, &error).await?;
-                    continue;
-                }
+                let caller = match access.authorize(envelope.auth_token.as_deref(), peer) {
+                    Ok(caller) => caller,
+                    Err(message) => {
+                        write_error_response(&mut connection, message).await?;
+                        continue;
+                    }
+                };
                 let mut request = envelope.request;
-                let scheduler = match scheduler_lookup(model_id) {
+                let scheduler = match caller.scheduler(model_id) {
                     Some(scheduler) => scheduler,
                     None => {
                         write_error_response(
@@ -803,11 +835,14 @@ where
                         continue;
                     }
                 };
-                if let Some(message) = check_auth(&request, auth_token.as_deref()) {
-                    write_error_response(&mut connection, &message).await?;
-                    continue;
-                }
-                let Some(scheduler) = scheduler_lookup(model_id) else {
+                let caller = match access.authorize(inference_credential(&request), peer) {
+                    Ok(caller) => caller,
+                    Err(message) => {
+                        write_error_response(&mut connection, message).await?;
+                        continue;
+                    }
+                };
+                let Some(scheduler) = caller.scheduler(model_id) else {
                     write_error_response(&mut connection, &format!("Model {model_id} not found"))
                         .await?;
                     continue;
@@ -833,6 +868,13 @@ where
                     .await?;
                     continue;
                 }
+                let caller = match access.authorize_without_credential(peer) {
+                    Ok(caller) => caller,
+                    Err(message) => {
+                        write_error_response(&mut connection, message).await?;
+                        continue;
+                    }
+                };
                 let Some(hybrid_memory) = hybrid_memory.as_ref() else {
                     write_error_response(&mut connection, "Hybrid memory is not configured")
                         .await?;
@@ -856,7 +898,7 @@ where
                     metadata: None,
                     cancellation: None,
                 };
-                let result = if let Some(scheduler) = scheduler_lookup(hybrid_req.metadata.model_id)
+                let result = if let Some(scheduler) = caller.scheduler(hybrid_req.metadata.model_id)
                 {
                     scheduler
                         .infer(
@@ -922,6 +964,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipc::access::{AuthorizationError, Principal};
     use crate::transport::connection_pool::PoolConfig;
     use crate::transport::protocol::ResponseFrame;
     use crate::transport::tcp::TcpClient;
@@ -1199,6 +1242,184 @@ mod tests {
         Arc::new(move |model_id| (model_id == 7).then(|| scheduler.clone()))
     }
 
+    fn access_with_token(lookup: SchedulerLookup, token: &str) -> Access {
+        let mut access = Access::fixed(lookup);
+        assert!(access.set_fixed_token(Arc::from(token)));
+        access
+    }
+
+    fn remote_peer() -> Peer {
+        Peer::Tcp("192.0.2.10".parse().expect("documentation address"))
+    }
+
+    /// The identity [`KeyAuthorizer`] issues.
+    struct TestCaller(&'static str);
+
+    /// Knows two keys, refuses a third as forbidden, and admits a request
+    /// without a credential only from a local peer.
+    #[derive(Default)]
+    struct KeyAuthorizer {
+        asked: Mutex<Vec<(Option<String>, Peer)>>,
+    }
+
+    impl RequestAuthorizer for KeyAuthorizer {
+        fn authorize(
+            &self,
+            credential: Option<&str>,
+            peer: Peer,
+        ) -> Result<Principal, AuthorizationError> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((credential.map(str::to_string), peer));
+            match (credential, peer) {
+                (Some("key-a"), _) => Ok(Principal::new(TestCaller("a"))),
+                (Some("key-b"), _) => Ok(Principal::new(TestCaller("b"))),
+                (Some("key-suspended"), _) => Err(AuthorizationError::Forbidden),
+                (None, Peer::Local) => Ok(Principal::new(TestCaller("local"))),
+                _ => Err(AuthorizationError::Unauthorized),
+            }
+        }
+    }
+
+    /// What a runtime's principal-bound lookup returns: a scheduler that
+    /// serves requests as one caller. It records `caller:operation:session`.
+    struct CallerScheduler {
+        caller: &'static str,
+        served: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CallerScheduler {
+        fn record(&self, operation: &str, session_id: Option<&str>) {
+            self.served.lock().unwrap().push(format!(
+                "{}:{operation}:{}",
+                self.caller,
+                session_id.unwrap_or("-")
+            ));
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ReplicaScheduler for CallerScheduler {
+        fn get_queue_depth(&self) -> (usize, usize) {
+            (0, 0)
+        }
+
+        fn is_healthy(&self) -> bool {
+            true
+        }
+
+        fn get_metrics(&self) -> EngineMetrics {
+            EngineMetrics::default()
+        }
+
+        async fn infer(
+            &self,
+            request: &InferenceRequest,
+            _priority: Priority,
+            _force_cpu: bool,
+        ) -> Result<BinaryTensorPacket, EngineError> {
+            self.record("infer", request.session_id.as_deref());
+            Ok(request.input.clone())
+        }
+
+        async fn infer_stream(
+            &self,
+            request: InferenceRequest,
+            _priority: Priority,
+            _force_cpu: bool,
+        ) -> Result<
+            Pin<Box<dyn Stream<Item = Result<BinaryTensorPacket, EngineError>> + Send>>,
+            EngineError,
+        > {
+            self.record("stream", request.session_id.as_deref());
+            Ok(Box::pin(futures::stream::once(
+                async move { Ok(request.input) },
+            )))
+        }
+
+        async fn infer_openai_wire(
+            &self,
+            request: OpenAiWireRequest,
+            _priority: Priority,
+            _force_cpu: bool,
+        ) -> Result<OpenAiWireResponse, EngineError> {
+            self.record("wire", request.session_id.as_deref());
+            Ok(OpenAiWireResponse {
+                head: OpenAiWireResponseHead::new(200, Vec::new())?,
+                body: b"{}".to_vec(),
+            })
+        }
+
+        async fn infer_openai_wire_stream(
+            &self,
+            request: OpenAiWireRequest,
+            _priority: Priority,
+            _force_cpu: bool,
+        ) -> Result<OpenAiWireStreamResponse, EngineError> {
+            self.record("wire-stream", request.session_id.as_deref());
+            Ok(OpenAiWireStreamResponse {
+                head: OpenAiWireResponseHead::new(200, Vec::new())?,
+                body: Box::pin(futures::stream::iter(vec![
+                    Ok(b"data: [DONE]\n\n".to_vec()),
+                ])),
+            })
+        }
+    }
+
+    /// A lookup that binds model 7's scheduler to the caller it is asked for.
+    fn caller_lookup(served: Arc<Mutex<Vec<String>>>) -> PrincipalSchedulerLookup {
+        Arc::new(move |principal, model_id| {
+            let caller = principal
+                .downcast_ref::<TestCaller>()
+                .expect("the principal the test authorizer issued")
+                .0;
+            (model_id == 7).then(|| {
+                Arc::new(CallerScheduler {
+                    caller,
+                    served: served.clone(),
+                }) as Arc<dyn ReplicaScheduler + Send + Sync>
+            })
+        })
+    }
+
+    /// An authorizer, the access built from it, and what the schedulers its
+    /// lookup handed out have served.
+    fn delegated_access() -> (Arc<KeyAuthorizer>, Access, Arc<Mutex<Vec<String>>>) {
+        let authorizer = Arc::new(KeyAuthorizer::default());
+        let served = Arc::new(Mutex::new(Vec::new()));
+        let access = Access::delegated(authorizer.clone(), caller_lookup(served.clone()));
+        (authorizer, access, served)
+    }
+
+    /// The message of an error frame.
+    fn refusal(response: &ResponseFrame) -> String {
+        assert_eq!(response.header.status, STATUS_ERR);
+        String::from_utf8_lossy(&response.payload).into_owned()
+    }
+
+    fn request_with_credential(credential: Option<&str>) -> InferenceRequest {
+        let metadata = RequestMetadata {
+            auth_token: credential.map(str::to_string),
+            ..RequestMetadata::default()
+        };
+        InferenceRequest::new(BinaryTensorPacket {
+            shape: vec![1],
+            dtype: TensorDtype::Float32,
+            data: 1.0f32.to_ne_bytes().to_vec(),
+        })
+        .with_session_id("chat")
+        .with_metadata(metadata)
+    }
+
+    fn asked(credential: Option<&str>, peer: Peer) -> (Option<String>, Peer) {
+        (credential.map(str::to_string), peer)
+    }
+
+    fn loopback_peer() -> Peer {
+        Peer::Tcp(std::net::Ipv4Addr::LOCALHOST.into())
+    }
+
     #[cfg(feature = "hybrid")]
     #[test]
     fn shm_hybrid_memory_reads_validated_tensor_regions() {
@@ -1283,9 +1504,9 @@ mod tests {
             let (mut client, server) = duplex(64);
             let task = tokio::spawn(handle_connection_with_wire_policy(
                 server,
-                lookup,
+                access_with_token(lookup, "secret"),
+                remote_peer(),
                 None,
-                Some(Arc::from("secret")),
                 OpenAiWireTransportPolicy::PlaintextRemote,
             ));
 
@@ -1310,9 +1531,9 @@ mod tests {
         let (mut client, server) = duplex(4096);
         let task = tokio::spawn(handle_connection_with_wire_policy(
             server,
-            lookup_for(scheduler),
+            access_with_token(lookup_for(scheduler), "secret"),
+            remote_peer(),
             None,
-            Some(Arc::from("secret")),
             OpenAiWireTransportPolicy::PlaintextRemote,
         ));
         let mut request = request_with_priority(1);
@@ -1340,7 +1561,11 @@ mod tests {
         let scheduler: Arc<dyn ReplicaScheduler + Send + Sync> =
             Arc::new(PriorityRecordingScheduler { seen: seen.clone() });
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(handle_connection(server, lookup_for(scheduler), None, None));
+        let task = tokio::spawn(handle_connection(
+            server,
+            Access::fixed(lookup_for(scheduler)),
+            None,
+        ));
         let input = request_with_priority(1).input;
 
         for _ in 0..2 {
@@ -1383,9 +1608,8 @@ mod tests {
         let hybrid_memory: Arc<dyn HybridMemory> = memory.clone();
         let task = tokio::spawn(handle_connection(
             server,
-            lookup_for(scheduler),
+            Access::fixed(lookup_for(scheduler)),
             Some(hybrid_memory),
-            None,
         ));
         let request = HybridRequest {
             metadata: crate::transport::RequestMetadata::new(44, 7, 1, false),
@@ -1429,7 +1653,11 @@ mod tests {
                 seen: Arc::new(Mutex::new(Vec::new())),
             });
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(handle_connection(server, lookup_for(scheduler), None, None));
+        let task = tokio::spawn(handle_connection(
+            server,
+            Access::fixed(lookup_for(scheduler)),
+            None,
+        ));
         let request = HybridRequest {
             metadata: crate::transport::RequestMetadata::new(45, 7, 1, false),
             shm_offset: 100,
@@ -1459,7 +1687,11 @@ mod tests {
         let scheduler: Arc<dyn ReplicaScheduler + Send + Sync> =
             Arc::new(PriorityRecordingScheduler { seen: seen.clone() });
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(handle_connection(server, lookup_for(scheduler), None, None));
+        let task = tokio::spawn(handle_connection(
+            server,
+            Access::fixed(lookup_for(scheduler)),
+            None,
+        ));
 
         write_request(&mut client, 7, OP_INFER, &request_with_priority(0)).await;
         let response = read_response(&mut client).await;
@@ -1491,7 +1723,11 @@ mod tests {
         let scheduler: Arc<dyn ReplicaScheduler + Send + Sync> =
             Arc::new(PriorityRecordingScheduler { seen: seen.clone() });
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(handle_connection(server, lookup_for(scheduler), None, None));
+        let task = tokio::spawn(handle_connection(
+            server,
+            Access::fixed(lookup_for(scheduler)),
+            None,
+        ));
 
         write_request(&mut client, 7, OP_INFER_STREAM, &request_with_priority(1)).await;
         let response = read_response(&mut client).await;
@@ -1520,9 +1756,8 @@ mod tests {
         let (mut client, server) = duplex(16 * 1024);
         let task = tokio::spawn(handle_connection(
             server,
-            lookup_for(scheduler),
+            access_with_token(lookup_for(scheduler), "secret"),
             None,
-            Some(Arc::from("secret")),
         ));
 
         let metadata = OpenAiWireMetadata {
@@ -1614,7 +1849,11 @@ mod tests {
                 cancellation: cancellation.clone(),
             });
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(handle_connection(server, lookup_for(scheduler), None, None));
+        let task = tokio::spawn(handle_connection(
+            server,
+            Access::fixed(lookup_for(scheduler)),
+            None,
+        ));
         let request = OpenAiWireRequest::new(
             OpenAiWireEndpoint::ChatCompletions,
             OpenAiWireFormat::ServerSentEvents,
@@ -1652,7 +1891,11 @@ mod tests {
         let scheduler: Arc<dyn ReplicaScheduler + Send + Sync> =
             Arc::new(PriorityRecordingScheduler { seen: seen.clone() });
         let (mut client, server) = duplex(4096);
-        let task = tokio::spawn(handle_connection(server, lookup_for(scheduler), None, None));
+        let task = tokio::spawn(handle_connection(
+            server,
+            Access::fixed(lookup_for(scheduler)),
+            None,
+        ));
 
         write_request(&mut client, 999, OP_INFER, &request_with_priority(0)).await;
         let response = read_response(&mut client).await;
@@ -1688,7 +1931,7 @@ mod tests {
         let lookup = lookup_for(scheduler);
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("accept test client");
-            handle_connection(stream, lookup, None, Some(Arc::from("secret"))).await
+            handle_connection(stream, access_with_token(lookup, "secret"), None).await
         });
 
         let client = TcpClient::new("127.0.0.1".to_string(), port, PoolConfig::default());
@@ -1708,5 +1951,315 @@ mod tests {
         task.abort();
         let _ = task.await;
         assert_eq!(*seen.lock().unwrap(), vec![Priority::Throughput]);
+    }
+
+    #[tokio::test]
+    async fn authorizer_names_the_caller_each_request_is_served_as() {
+        use crate::transport::protocol::OpenAiWireStreamFrame;
+
+        let (authorizer, access, served) = delegated_access();
+        let peer = loopback_peer();
+        let (mut client, server) = duplex(16 * 1024);
+        let task = tokio::spawn(handle_connection_with_wire_policy(
+            server,
+            access,
+            peer,
+            None,
+            OpenAiWireTransportPolicy::Local,
+        ));
+
+        // Two callers share one connection and use the same session id.
+        for key in ["key-a", "key-b"] {
+            let request = request_with_credential(Some(key));
+            let output = wire::infer_request_over_stream(&mut client, 7, &request)
+                .await
+                .expect("authorized tensor inference");
+            assert_eq!(output.data, request.input.data);
+        }
+
+        write_request(
+            &mut client,
+            7,
+            OP_INFER_STREAM,
+            &request_with_credential(Some("key-a")),
+        )
+        .await;
+        assert_eq!(
+            read_response(&mut client).await.header.status,
+            STATUS_STREAM_CHUNK
+        );
+        assert_eq!(
+            read_response(&mut client).await.header.status,
+            STATUS_STREAM_END
+        );
+
+        let unary = OpenAiWireRequest::new(
+            OpenAiWireEndpoint::ChatCompletions,
+            OpenAiWireFormat::Json,
+            br#"{"model":"served","messages":[]}"#.to_vec(),
+        )
+        .with_session_id("chat");
+        let response = wire::openai_wire_over_stream_authenticated(&mut client, 7, &unary, "key-b")
+            .await
+            .expect("authorized unary wire request");
+        assert_eq!(response.head.status, 200);
+
+        let streaming = OpenAiWireRequest::new(
+            OpenAiWireEndpoint::ChatCompletions,
+            OpenAiWireFormat::ServerSentEvents,
+            br#"{"model":"served","messages":[],"stream":true}"#.to_vec(),
+        )
+        .with_session_id("chat");
+        wire::write_openai_wire_stream_request_authenticated(&mut client, 7, &streaming, "key-a")
+            .await
+            .expect("write authorized wire stream");
+        let mut frames = Vec::new();
+        loop {
+            let frame =
+                wire::read_openai_wire_stream_frame(&mut client, DEFAULT_MAX_FRAME_PAYLOAD_BYTES)
+                    .await
+                    .expect("wire stream frame");
+            let end = frame == OpenAiWireStreamFrame::End;
+            frames.push(frame);
+            if end {
+                break;
+            }
+        }
+        assert_eq!(frames.len(), 3, "head, one chunk, end: {frames:?}");
+
+        assert_eq!(
+            *served.lock().unwrap(),
+            vec![
+                "a:infer:chat",
+                "b:infer:chat",
+                "a:stream:chat",
+                "b:wire:chat",
+                "a:wire-stream:chat",
+            ]
+        );
+        // One decision per request, each with that request's own credential.
+        assert_eq!(
+            *authorizer.asked.lock().unwrap(),
+            vec![
+                asked(Some("key-a"), peer),
+                asked(Some("key-b"), peer),
+                asked(Some("key-a"), peer),
+                asked(Some("key-b"), peer),
+                asked(Some("key-a"), peer),
+            ]
+        );
+
+        drop(client);
+        task.await
+            .expect("server task")
+            .expect("connection handler");
+    }
+
+    #[tokio::test]
+    async fn authorizer_refusals_stop_every_operation_before_dispatch() {
+        let (authorizer, access, served) = delegated_access();
+        let peer = remote_peer();
+        let (mut client, server) = duplex(16 * 1024);
+        let task = tokio::spawn(handle_connection_with_wire_policy(
+            server,
+            access,
+            peer,
+            None,
+            OpenAiWireTransportPolicy::Local,
+        ));
+
+        for (credential, expected) in [
+            (None, "Unauthorized"),
+            (Some("key-unknown"), "Unauthorized"),
+            (Some("key-suspended"), "Forbidden"),
+        ] {
+            let refused = wire::infer_request_over_stream(
+                &mut client,
+                7,
+                &request_with_credential(credential),
+            )
+            .await;
+            assert!(
+                matches!(&refused, Err(CodecError::Remote(message)) if message == expected),
+                "{credential:?}: {refused:?}"
+            );
+        }
+
+        write_request(
+            &mut client,
+            7,
+            OP_INFER_STREAM,
+            &request_with_credential(None),
+        )
+        .await;
+        assert_eq!(refusal(&read_response(&mut client).await), "Unauthorized");
+
+        let unary = OpenAiWireRequest::new(
+            OpenAiWireEndpoint::ChatCompletions,
+            OpenAiWireFormat::Json,
+            br#"{"model":"served","messages":[]}"#.to_vec(),
+        );
+        let refused = wire::openai_wire_over_stream(&mut client, 7, &unary).await;
+        assert!(
+            matches!(&refused, Err(CodecError::Remote(message)) if message == "Unauthorized"),
+            "{refused:?}"
+        );
+        let refused =
+            wire::openai_wire_over_stream_authenticated(&mut client, 7, &unary, "key-suspended")
+                .await;
+        assert!(
+            matches!(&refused, Err(CodecError::Remote(message)) if message == "Forbidden"),
+            "{refused:?}"
+        );
+
+        let streaming = OpenAiWireRequest::new(
+            OpenAiWireEndpoint::ChatCompletions,
+            OpenAiWireFormat::ServerSentEvents,
+            br#"{"model":"served","messages":[],"stream":true}"#.to_vec(),
+        );
+        wire::write_openai_wire_stream_request(&mut client, 7, &streaming)
+            .await
+            .expect("write wire stream without a credential");
+        let refused =
+            wire::read_openai_wire_stream_frame(&mut client, DEFAULT_MAX_FRAME_PAYLOAD_BYTES).await;
+        assert!(
+            matches!(&refused, Err(CodecError::Remote(message)) if message == "Unauthorized"),
+            "{refused:?}"
+        );
+
+        // A hybrid frame has no credential field; from a remote peer this
+        // authorizer refuses it, before the missing hybrid memory is reported.
+        let hybrid = HybridRequest {
+            metadata: crate::transport::RequestMetadata::new(46, 7, 1, false),
+            shm_offset: 100,
+            shm_size: 80,
+            shm_lease: 55,
+            protocol_version: HYBRID_SHM_PROTOCOL_VERSION,
+        };
+        wire::write_request_value(&mut client, 7, OP_HYBRID_INFER, &hybrid)
+            .await
+            .expect("write hybrid request");
+        assert_eq!(refusal(&read_response(&mut client).await), "Unauthorized");
+
+        assert!(
+            served.lock().unwrap().is_empty(),
+            "a refused request reached a scheduler"
+        );
+
+        // A refusal answers one request; the connection stays usable.
+        let request = request_with_credential(Some("key-a"));
+        wire::infer_request_over_stream(&mut client, 7, &request)
+            .await
+            .expect("authorized request after refusals");
+        assert_eq!(*served.lock().unwrap(), vec!["a:infer:chat"]);
+        assert_eq!(authorizer.asked.lock().unwrap().len(), 9);
+
+        drop(client);
+        task.await
+            .expect("server task")
+            .expect("connection handler");
+    }
+
+    #[tokio::test]
+    async fn authorizer_sees_hybrid_requests_without_a_credential_before_memory_is_read() {
+        let input = BinaryTensorPacket {
+            shape: vec![1],
+            dtype: TensorDtype::Float32,
+            data: 2.0f32.to_ne_bytes().to_vec(),
+        };
+        let request = HybridRequest {
+            metadata: crate::transport::RequestMetadata::new(47, 7, 1, false),
+            shm_offset: 100,
+            shm_size: 80,
+            shm_lease: 55,
+            protocol_version: HYBRID_SHM_PROTOCOL_VERSION,
+        };
+
+        for (peer, admitted) in [(Peer::Local, true), (remote_peer(), false)] {
+            let (authorizer, access, served) = delegated_access();
+            let memory = Arc::new(RecordingHybridMemory {
+                input: input.clone(),
+                reads: Mutex::new(Vec::new()),
+                writes: Mutex::new(Vec::new()),
+            });
+            let hybrid_memory: Arc<dyn HybridMemory> = memory.clone();
+            let (mut client, server) = duplex(4096);
+            let task = tokio::spawn(handle_connection_with_wire_policy(
+                server,
+                access,
+                peer,
+                Some(hybrid_memory),
+                OpenAiWireTransportPolicy::Local,
+            ));
+
+            wire::write_request_value(&mut client, 7, OP_HYBRID_INFER, &request)
+                .await
+                .expect("write hybrid request");
+            let response = read_response(&mut client).await;
+            if admitted {
+                assert_eq!(response.header.status, STATUS_OK);
+                assert_eq!(*memory.reads.lock().unwrap(), vec![(100, 80)]);
+                assert_eq!(*served.lock().unwrap(), vec!["local:infer:-"]);
+            } else {
+                assert_eq!(refusal(&response), "Unauthorized");
+                assert!(memory.reads.lock().unwrap().is_empty());
+                assert!(served.lock().unwrap().is_empty());
+            }
+            assert_eq!(*authorizer.asked.lock().unwrap(), vec![asked(None, peer)]);
+
+            drop(client);
+            task.await
+                .expect("server task")
+                .expect("connection handler");
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_server_asks_its_authorizer_with_the_peer_address_and_ignores_a_fixed_token() {
+        let authorizer = Arc::new(KeyAuthorizer::default());
+        let served = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test TCP listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = crate::ipc::TcpServer::new_with_authorizer(
+            "127.0.0.1",
+            address.port(),
+            authorizer.clone(),
+            caller_lookup(served.clone()),
+        )
+        .with_auth_token("fixed-token");
+        let task = tokio::spawn(async move { server.serve(listener).await });
+
+        let client = TcpClient::new(
+            "127.0.0.1".to_string(),
+            address.port(),
+            PoolConfig::default(),
+        );
+        let request = request_with_credential(Some("key-b"));
+        let output = client
+            .infer_request(7, &request)
+            .await
+            .expect("inference with a key the authorizer knows");
+        assert_eq!(output.data, request.input.data);
+        let refused = client
+            .infer_request(7, &request_with_credential(Some("fixed-token")))
+            .await;
+        assert!(
+            matches!(&refused, Err(TransportError::ServerError(message)) if message == "Unauthorized"),
+            "the fixed token is not a credential the authorizer knows"
+        );
+
+        drop(client);
+        task.abort();
+        let _ = task.await;
+        assert_eq!(*served.lock().unwrap(), vec!["b:infer:chat"]);
+        assert_eq!(
+            *authorizer.asked.lock().unwrap(),
+            vec![
+                asked(Some("key-b"), loopback_peer()),
+                asked(Some("fixed-token"), loopback_peer()),
+            ]
+        );
     }
 }

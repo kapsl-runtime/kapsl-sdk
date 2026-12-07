@@ -2,7 +2,8 @@
 name = "kapsl-communication"
 # 0.5.0: kapsl-transport, kapsl-ipc and kapsl-shm now live in this crate.
 # 0.6.0: the `grpc` feature re-exports kapsl-grpc 0.4, whose authorizer issues a principal.
-version = "0.6.0"
+# 0.6.1: socket, pipe and TCP servers accept a request authorizer that issues a principal.
+version = "0.6.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
