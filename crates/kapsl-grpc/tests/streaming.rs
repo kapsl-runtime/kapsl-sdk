@@ -1,7 +1,7 @@
 use std::{
     net::IpAddr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -19,7 +19,7 @@ use kapsl_grpc::{
         ServerLiveRequest, ServerMetadataRequest, ServerReadyRequest,
     },
     kapsl::v1::{kapsl_inference_client::KapslInferenceClient, ListModelsRequest},
-    start_server, EngineFacade, EngineStream, GrpcServerConfig, GrpcServerHandle, Model,
+    start_server, EngineFacade, EngineStream, GrpcServerConfig, GrpcServerHandle, Model, Principal,
     RequestAuthorizer,
 };
 use tonic::{transport::Channel, Code, Request, Status};
@@ -32,9 +32,27 @@ enum Mode {
     Starting,
 }
 
+/// The identity the test authorizer issues: a name for the credential.
+struct Caller(&'static str);
+
 struct Backend {
     mode: Mode,
     observed: Mutex<Vec<InferenceRequest>>,
+}
+
+impl Backend {
+    /// Do what a runtime does with the principal: scope the client's session
+    /// id to it. Then record the request as the engine would run it.
+    fn accept(&self, principal: &Principal, mut request: InferenceRequest) -> InferenceRequest {
+        let caller = principal
+            .downcast_ref::<Caller>()
+            .expect("principal issued by the test authorizer");
+        request.session_id = request
+            .session_id
+            .map(|session| format!("{}:{session}", caller.0));
+        self.observed.lock().unwrap().push(request.clone());
+        request
+    }
 }
 
 #[async_trait::async_trait]
@@ -61,10 +79,11 @@ impl EngineFacade for Backend {
 
     async fn infer(
         &self,
+        principal: &Principal,
         _: u32,
         request: InferenceRequest,
     ) -> Result<BinaryTensorPacket, EngineError> {
-        self.observed.lock().unwrap().push(request.clone());
+        let request = self.accept(principal, request);
         if matches!(self.mode, Mode::Starting) {
             return std::future::pending().await;
         }
@@ -73,10 +92,11 @@ impl EngineFacade for Backend {
 
     async fn infer_stream(
         &self,
+        principal: &Principal,
         _: u32,
         request: InferenceRequest,
     ) -> Result<EngineStream, EngineError> {
-        self.observed.lock().unwrap().push(request.clone());
+        let request = self.accept(principal, request);
         let packet = request.input;
         match self.mode {
             Mode::Finite => Ok(Box::pin(stream::iter(vec![Ok(packet.clone()), Ok(packet)]))),
@@ -93,24 +113,28 @@ impl EngineFacade for Backend {
     }
 }
 
-struct Authorizer(AtomicBool);
+struct Authorizer {
+    enabled: AtomicBool,
+    calls: AtomicUsize,
+}
 
 impl RequestAuthorizer for Authorizer {
     fn authorize_reader(
         &self,
         authorization: Option<&str>,
         remote: Option<IpAddr>,
-    ) -> Result<(), Status> {
+    ) -> Result<Principal, Status> {
         assert!(remote.is_some_and(|ip| ip.is_loopback()));
-        if authorization != Some("Bearer test-key") || !self.0.load(Ordering::SeqCst) {
-            Err(Status::unauthenticated("Invalid API token"))
-        } else {
-            Ok(())
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let caller = match authorization {
+            Some("Bearer test-key") => "caller-a",
+            Some("Bearer other-key") => "caller-b",
+            _ => return Err(Status::unauthenticated("Invalid API token")),
+        };
+        if !self.enabled.load(Ordering::SeqCst) {
+            return Err(Status::unauthenticated("Invalid API token"));
         }
-    }
-
-    fn scope_session_id(&self, session: Option<&str>, _: Option<&str>) -> Option<String> {
-        session.map(|session| format!("scoped:{session}"))
+        Ok(Principal::new(Caller(caller)))
     }
 }
 
@@ -127,7 +151,10 @@ impl Fixture {
             mode,
             observed: Mutex::new(Vec::new()),
         });
-        let auth = Arc::new(Authorizer(AtomicBool::new(true)));
+        let auth = Arc::new(Authorizer {
+            enabled: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        });
         let server = start_server(
             GrpcServerConfig {
                 bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -171,10 +198,14 @@ impl Fixture {
 }
 
 fn authorized<T>(value: T) -> Request<T> {
+    authorized_as(value, "Bearer test-key")
+}
+
+fn authorized_as<T>(value: T, authorization: &'static str) -> Request<T> {
     let mut request = Request::new(value);
     request
         .metadata_mut()
-        .insert("authorization", "Bearer test-key".parse().unwrap());
+        .insert("authorization", authorization.parse().unwrap());
     request
 }
 
@@ -274,7 +305,7 @@ async fn standard_health_metadata_and_discovery_are_authenticated() {
         .unwrap()
         .into_inner();
     assert_eq!(models.models[0].id, 7);
-    f.auth.0.store(false, Ordering::SeqCst);
+    f.auth.enabled.store(false, Ordering::SeqCst);
     // Reuse the established HTTP/2 connection: credentials are checked per RPC.
     assert_eq!(
         f.unary()
@@ -398,13 +429,61 @@ async fn timeout_parameter_covers_stream_body_and_session_is_scoped() {
     stream.message().await.unwrap().unwrap();
     assert_eq!(
         f.backend.observed.lock().unwrap()[0].session_id.as_deref(),
-        Some("scoped:session")
+        Some("caller-a:session")
     );
     assert_eq!(
         stream.message().await.unwrap_err().code(),
         Code::DeadlineExceeded
     );
     cancelled(f.cancellation()).await;
+}
+
+#[tokio::test]
+async fn each_rpc_reaches_the_engine_as_the_principal_issued_for_its_credential() {
+    let f = Fixture::new(Mode::Finite, 1024 * 1024).await;
+    let mut request = input();
+    request.parameters.insert(
+        "session_id".into(),
+        InferParameter {
+            parameter_choice: Some(ParameterChoice::StringParam("shared".into())),
+        },
+    );
+    // Two credentials take turns on one HTTP/2 connection and send the same
+    // session id.
+    f.unary()
+        .model_infer(authorized_as(request.clone(), "Bearer test-key"))
+        .await
+        .unwrap();
+    let mut stream = f
+        .streaming()
+        .infer_stream(authorized_as(request.clone(), "Bearer other-key"))
+        .await
+        .unwrap()
+        .into_inner();
+    while stream.message().await.unwrap().is_some() {}
+    f.unary()
+        .model_infer(authorized_as(request, "Bearer test-key"))
+        .await
+        .unwrap();
+    let sessions: Vec<_> = f
+        .backend
+        .observed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.session_id.clone())
+        .collect();
+    assert_eq!(
+        sessions,
+        [
+            Some("caller-a:shared".to_string()),
+            Some("caller-b:shared".to_string()),
+            Some("caller-a:shared".to_string()),
+        ]
+    );
+    // The identity the engine acts for is the one that was authorized: each
+    // RPC is authorized once, and nothing is derived from metadata afterwards.
+    assert_eq!(f.auth.calls.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

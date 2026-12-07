@@ -3,7 +3,8 @@ use std::{net::IpAddr, sync::Arc};
 
 use kapsl_engine_api::{BinaryTensorPacket, EngineError, EngineModelInfo, InferenceRequest};
 use kapsl_grpc::{
-    tonic::Status, EngineFacade, EngineStream, GrpcServerConfig, Model, RequestAuthorizer,
+    tonic::Status, EngineFacade, EngineStream, GrpcServerConfig, Model, Principal,
+    RequestAuthorizer,
 };
 
 struct Echo;
@@ -33,8 +34,11 @@ impl EngineFacade for Echo {
             })
             .collect()
     }
+    // A runtime with credentials scopes `request.session_id` to the principal
+    // here. This example has one anonymous local caller and keeps no sessions.
     async fn infer(
         &self,
+        _: &Principal,
         _: u32,
         request: InferenceRequest,
     ) -> Result<BinaryTensorPacket, EngineError> {
@@ -42,6 +46,7 @@ impl EngineFacade for Echo {
     }
     async fn infer_stream(
         &self,
+        _: &Principal,
         _: u32,
         request: InferenceRequest,
     ) -> Result<EngineStream, EngineError> {
@@ -54,15 +59,12 @@ impl EngineFacade for Echo {
 
 struct LocalOnly;
 impl RequestAuthorizer for LocalOnly {
-    fn authorize_reader(&self, _: Option<&str>, ip: Option<IpAddr>) -> Result<(), Status> {
+    fn authorize_reader(&self, _: Option<&str>, ip: Option<IpAddr>) -> Result<Principal, Status> {
         if ip.is_some_and(|ip| ip.is_loopback()) {
-            Ok(())
+            Ok(Principal::new("local"))
         } else {
             Err(Status::permission_denied("Local example only"))
         }
-    }
-    fn scope_session_id(&self, _: Option<&str>, _: Option<&str>) -> Option<String> {
-        None
     }
 }
 

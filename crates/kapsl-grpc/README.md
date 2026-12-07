@@ -7,7 +7,7 @@ in the embedding runtime, supplied through `EngineFacade` and
 
 ```toml
 [dependencies]
-kapsl-grpc = "0.3.1"
+kapsl-grpc = "0.4.0"
 ```
 
 ## Services
@@ -28,7 +28,11 @@ schemas can generate Python, Go, Java, C#, and other gRPC clients.
 
 Use `start_server` with an `EngineFacade`, a `RequestAuthorizer`, and a
 `GrpcServerConfig`. Every RPC invokes authorization, including health and model
-discovery. Request deadlines, client cancellation, and server shutdown propagate
+discovery. The authorizer returns a `Principal`, an opaque wrapper around the
+runtime's own identity type, and the server hands that same value to
+`EngineFacade::infer` and `infer_stream`. The crate never derives an identity
+from request metadata; scoping `session_id` to the principal is the facade's
+job. Request deadlines, client cancellation, and server shutdown propagate
 cancellation to the engine. Responses are polled on demand. Access records use
 the embedding process's `log` subscriber.
 
@@ -40,7 +44,7 @@ are outside this API.
 
 The server listener is plaintext HTTP/2. External deployments should terminate
 TLS at an HTTP/2 reverse proxy and provide their runtime authorization policy.
-See the [transport guide](https://github.com/kapsl-runtime/kapsl-sdk/blob/kapsl-grpc-v0.3.1/docs/grpc.md)
+See the [transport guide](https://github.com/kapsl-runtime/kapsl-sdk/blob/kapsl-grpc-v0.4.0/docs/grpc.md)
 for request parameters, encoding rules, limits, and Python client generation.
 
 For a local demonstration without model files, run
