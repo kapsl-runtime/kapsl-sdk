@@ -103,7 +103,10 @@ messages). Advanced callers can use `client.inference_stub`,
 
 The gRPC clients use `Authorization: Bearer ...` metadata. The engine's shared
 authorization adapter accepts public API reader tokens and scopes session IDs.
-Native TCP uses the separately configured `KAPSL_TCP_AUTH_TOKEN`.
+Native TCP used only the separately configured `KAPSL_TCP_AUTH_TOKEN` up to
+engine 0.3.1. Later engines also accept public API reader tokens there and
+scope native session IDs the same way; see
+[Authentication](authentication.md).
 
 For a TLS endpoint, set `tls=True`. `root_certificates` accepts CA PEM bytes;
 mutual TLS additionally takes `private_key` and `certificate_chain` PEM bytes.

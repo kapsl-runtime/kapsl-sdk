@@ -85,9 +85,11 @@ no fallback decoder, unleased memory access, or automatic inference replay.
 
 Request options include timeouts, priority, force-CPU, request/model IDs, and
 supported generation controls. The engine remains responsible for scheduling,
-authorization, and memory governance. Native TCP uses its configured TCP
-token; gRPC uses public API reader tokens. TLS/mTLS gRPC connections require
-a TLS endpoint such as a terminating proxy.
+authorization, and memory governance. gRPC and HTTP use public API tokens.
+Native TCP accepts them too on engines after 0.3.1, which also require one
+from loopback once the engine has API authentication enabled; engines up to
+0.3.1 accept only their separately configured native TCP token. TLS/mTLS
+gRPC connections require a TLS endpoint such as a terminating proxy.
 
 See the [migration and API guide](https://github.com/kapsl-runtime/kapsl-sdk/blob/main/docs/python-sdk-0.2.md).
 The package includes `list_voices()` and `load_voice()` for bundled embeddings.

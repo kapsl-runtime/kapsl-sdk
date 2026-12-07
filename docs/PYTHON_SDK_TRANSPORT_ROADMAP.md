@@ -1,7 +1,7 @@
 # Python SDK transport status
 
 Python 0.2.0 and 0.3.0 use the current native transport (request envelope
-version 1, now in `kapsl-communication` 0.5.0) and SHM version 3, supported
+version 1, now in `kapsl-communication` 0.6.1) and SHM version 3, supported
 by engine 0.2.8 and later. See the [migration guide](python-sdk-0.2.md) for
 the supported client/server pair. Old request formats are rejected; no legacy
 decoder or protocol negotiation is retained.
@@ -10,7 +10,7 @@ decoder or protocol negotiation is retained.
 | --- | --- |
 | Native TCP / Unix socket / Windows pipe | `KapslClient` |
 | Full-request deadlines and cancellation | Native and gRPC clients |
-| Token authentication | Native TCP token metadata; shared API authorization for gRPC and HTTP |
+| Token authentication | The token travels in native request metadata; the engine's shared API authorization decides for gRPC, HTTP and, after engine 0.3.1, the native transports |
 | Typed server streaming and discovery | `KapslGrpcClient`, `AsyncKapslGrpcClient` |
 | TLS and mutual TLS | Python gRPC channels to a TLS-terminating proxy; HTTPS for `KapslHttpClient` |
 | Concurrent local tensor transfer | SHM mailboxes and process-shared allocation leases |

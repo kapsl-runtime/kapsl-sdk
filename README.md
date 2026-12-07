@@ -167,6 +167,13 @@ client = KapslClient(api_token="your-token")
 Reader tokens cover inference, listings and statistics; model lifecycle,
 scaling updates, `/metrics` and access management need an admin token.
 
+`KapslClient` sends `api_token` with every native request. Engines after
+0.3.1 accept a reader token there, require one on native TCP once API
+authentication is enabled (from loopback too), and keep each token's
+sessions apart. Engines up to 0.3.1 accept only the separately configured
+`KAPSL_TCP_AUTH_TOKEN` on native TCP. See
+[Authentication](./docs/authentication.md).
+
 ## Docs
 
 - [Installation](./docs/installation.md)

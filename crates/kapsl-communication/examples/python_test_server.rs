@@ -1,5 +1,6 @@
 //! Test fixture for installed Python wheels. All listeners are local and
 //! inference uses an in-process echo scheduler, without model backends.
+use kapsl_communication::ipc as native;
 use kapsl_communication::{
     CommunicationServer, SchedulerLookup, SchedulerSnapshot, TransportServer,
 };
@@ -21,6 +22,10 @@ use std::{
 };
 
 const TOKEN: &str = "sdk-test-token";
+/// A second caller, and a credential the native authorizer knows but does
+/// not let read.
+const OTHER_TOKEN: &str = "sdk-other-token";
+const NO_READ_TOKEN: &str = "sdk-no-read-token";
 type Events = Arc<Mutex<File>>;
 
 struct Lease {
@@ -134,16 +139,20 @@ impl ReplicaScheduler for Echo {
 
 struct Facade(HashMap<u32, Arc<dyn ReplicaScheduler + Send + Sync>>);
 
-/// The identity `Authorizer` issues: the namespace its sessions live in.
+/// The identity the authorizers issue: the namespace its sessions live in.
 struct Caller(&'static str);
 
 /// Scope the client's session id to the caller, as a runtime does.
-fn scoped(principal: &Principal, mut request: InferenceRequest) -> InferenceRequest {
+fn scoped_to(caller: &str, mut request: InferenceRequest) -> InferenceRequest {
+    request.session_id = request.session_id.map(|s| format!("{caller}:{s}"));
+    request
+}
+
+fn scoped(principal: &Principal, request: InferenceRequest) -> InferenceRequest {
     let caller = principal
         .downcast_ref::<Caller>()
         .expect("principal issued by this server's authorizer");
-    request.session_id = request.session_id.map(|s| format!("{}:{s}", caller.0));
-    request
+    scoped_to(caller.0, request)
 }
 
 #[async_trait::async_trait]
@@ -245,6 +254,67 @@ impl RequestAuthorizer for Authorizer {
     }
 }
 
+/// What a runtime's authorizer does for the native transports: it names the
+/// caller of every request from the request's credential and peer.
+struct NativeAuthorizer;
+
+impl native::RequestAuthorizer for NativeAuthorizer {
+    fn authorize(
+        &self,
+        credential: Option<&str>,
+        peer: native::Peer,
+    ) -> Result<native::Principal, native::AuthorizationError> {
+        let caller = match (credential, peer) {
+            (Some(TOKEN), _) => "test",
+            (Some(OTHER_TOKEN), _) => "other",
+            (Some(NO_READ_TOKEN), _) => return Err(native::AuthorizationError::Forbidden),
+            // A local socket or pipe needs no credential. TCP does.
+            (None, native::Peer::Local) => "local",
+            _ => return Err(native::AuthorizationError::Unauthorized),
+        };
+        Ok(native::Principal::new(Caller(caller)))
+    }
+}
+
+/// The scheduler one caller's native requests are served by.
+struct CallerScheduler {
+    caller: &'static str,
+    inner: Arc<dyn ReplicaScheduler + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+impl ReplicaScheduler for CallerScheduler {
+    fn get_queue_depth(&self) -> (usize, usize) {
+        self.inner.get_queue_depth()
+    }
+    fn is_healthy(&self) -> bool {
+        self.inner.is_healthy()
+    }
+    fn get_metrics(&self) -> EngineMetrics {
+        self.inner.get_metrics()
+    }
+    async fn infer(
+        &self,
+        request: &InferenceRequest,
+        priority: Priority,
+        force_cpu: bool,
+    ) -> Result<BinaryTensorPacket, EngineError> {
+        let request = scoped_to(self.caller, request.clone());
+        self.inner.infer(&request, priority, force_cpu).await
+    }
+
+    async fn infer_stream(
+        &self,
+        request: InferenceRequest,
+        priority: Priority,
+        force_cpu: bool,
+    ) -> Result<EngineStream, EngineError> {
+        self.inner
+            .infer_stream(scoped_to(self.caller, request), priority, force_cpu)
+            .await
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(
@@ -275,21 +345,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lookup: SchedulerLookup = Arc::new(move |id| shared.get(&id).cloned());
     let snapshot_map = schedulers.clone();
     let snapshot: SchedulerSnapshot = Arc::new(move || snapshot_map.clone());
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        listener.local_addr()?.port()
+    let free_port = || -> std::io::Result<u16> {
+        Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port())
     };
+    let port = free_port()?;
+    let auth_port = free_port()?;
     let pid = std::process::id();
     #[cfg(unix)]
     let socket = format!("/tmp/kapsl-py-{pid}.sock");
     #[cfg(windows)]
     let socket = format!(r"\\.\pipe\kapsl-py-{pid}");
+    #[cfg(unix)]
+    let auth_socket = format!("/tmp/kapsl-py-auth-{pid}.sock");
+    #[cfg(windows)]
+    let auth_socket = format!(r"\\.\pipe\kapsl-py-auth-{pid}");
     let shm = format!("/kpy-s-{pid}");
     let hybrid_shm = format!("/kpy-h-{pid}");
+    // The same schedulers behind an authorizer: a request is served by a
+    // scheduler bound to the caller the authorizer named for it.
+    let caller_schedulers = Arc::new(schedulers.clone());
+    let caller_lookup = || -> native::PrincipalSchedulerLookup {
+        let schedulers = caller_schedulers.clone();
+        Arc::new(move |principal: &native::Principal, id: u32| {
+            let caller = principal.downcast_ref::<Caller>()?.0;
+            let inner = schedulers.get(&id)?.clone();
+            Some(Arc::new(CallerScheduler { caller, inner })
+                as Arc<dyn ReplicaScheduler + Send + Sync>)
+        })
+    };
     let servers = [
         CommunicationServer::tcp("127.0.0.1", port, lookup.clone(), Some(TOKEN)),
         CommunicationServer::hybrid(&socket, &hybrid_shm, 8 * 1024 * 1024, lookup.clone())?,
         CommunicationServer::shared_memory(&shm, 8 * 1024 * 1024, lookup, snapshot, None),
+        CommunicationServer::tcp_with_authorizer(
+            "127.0.0.1",
+            auth_port,
+            Arc::new(NativeAuthorizer),
+            caller_lookup(),
+        ),
+        CommunicationServer::ipc_with_authorizer(
+            &auth_socket,
+            Arc::new(NativeAuthorizer),
+            caller_lookup(),
+        ),
     ];
     let mut tasks = Vec::new();
     for server in servers {
@@ -309,6 +409,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .is_ok()
+            && tokio::net::TcpStream::connect(("127.0.0.1", auth_port))
+                .await
+                .is_ok()
             && kapsl_communication::shm::ShmManager::connect(&shm).is_ok()
         {
             break;
@@ -320,6 +423,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::json!({
             "tcp": format!("127.0.0.1:{port}"), "socket": socket, "shm": shm,
             "hybrid_shm": hybrid_shm, "grpc": grpc.bound_addr().to_string(),
+            "auth_tcp": format!("127.0.0.1:{auth_port}"), "auth_socket": auth_socket,
             "events": events_path,
         })
     );
@@ -331,6 +435,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = task.await;
     }
     #[cfg(unix)]
-    let _ = std::fs::remove_file(socket);
+    for path in [socket, auth_socket] {
+        let _ = std::fs::remove_file(path);
+    }
     Ok(())
 }
