@@ -158,11 +158,12 @@ from kapsl_sdk import KapslClient, KapslShmClient, KapslHybridClient
 # TCP
 client = KapslClient("tcp://192.168.1.10:9096")
 
-# Shared memory (same machine only)
-client = KapslShmClient("kapsl-shm-default")
+# Shared memory (same machine only). The engine logs its region name,
+# /kapsl_shm_<pid>, at startup.
+client = KapslShmClient("/kapsl_shm_12345")
 
 # Hybrid
-client = KapslHybridClient("kapsl-shm-default", "/tmp/kapsl.sock")
+client = KapslHybridClient("/kapsl_shm_12345", "/tmp/kapsl.sock")
 ```
 
 ## Authentication
@@ -190,8 +191,11 @@ sessions apart. Engines up to 0.3.1 accept only the separately configured
 - [Inference](./docs/inference.md)
 - [Streaming](./docs/streaming.md)
 - [Authentication](./docs/authentication.md)
-- [Python 0.2.0 migration and gRPC](./docs/python-sdk-0.2.md)
+- [Python SDK guide (0.2 and later) and gRPC clients](./docs/python-sdk-0.2.md)
+- [API reference](./docs/api-reference.md)
+- [gRPC service contract](./docs/grpc.md)
 - [Backend-neutral KV Integration](./docs/backend-kv-integration.md)
+- [All docs](./docs/index.md)
 
 ## Requirements
 

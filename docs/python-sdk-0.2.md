@@ -1,85 +1,72 @@
-# Python SDK 0.2.0
+# Python SDK guide
 
-This version packages the current native transports and optional gRPC clients.
-It removes old wire decoding, the SHM response queue and notification pipes,
-unleased hybrid memory access, and the allocator's overwrite-on-exhaustion API.
-Requests with incomplete metadata or trailing bytes are rejected.
+This page covers `kapsl-sdk` 0.2.0 and later; its file name dates from the
+0.2.0 release.
 
-## Upgrade together
+## Compatibility
 
-| Component | Required version |
+| Item | Requirement |
 | --- | --- |
-| Python `kapsl-sdk` | 0.2.0 |
-| Rust `kapsl-transport`, `kapsl-ipc`, `kapsl-shm`, `kapsl-communication` | 0.4.0 |
-| Rust `kapsl-grpc` | 0.3.0 |
-| Native tensor inference envelope | `KIRQ` + little-endian uint16 version 1 |
-| Direct and hybrid SHM wire/region version | 3 |
+| Engine | 0.2.8 or later for the native, shared-memory, hybrid and gRPC clients; `KapslHttpClient` routes are listed in the [API reference](./api-reference.md#kapslhttpclient) |
+| Native tensor request envelope | `KIRQ` + little-endian uint16 version 1 |
+| Shared-memory and hybrid wire/region version | 3 |
+| Optional gRPC dependencies | `grpcio>=1.71.2,<2`, `protobuf>=5.29,<7` (the `grpc` extra) |
 
-Upgrade the engine and Python processes together and restart them to recreate
-their shared-memory regions. There is no downgrade negotiation or legacy
-decoder. Python 0.1.x is not a supported native client for this transport
-release. Rust clients implementing `TransportClient` must implement
-`infer_request` and preserve its metadata.
+The wire protocols have not changed since 0.2.0. Python and Rust package
+versions are independent; the native transport code comes from the
+`kapsl-communication` crate.
 
-Native `OP_INFER` and `OP_INFER_STREAM` bodies start with `KIRQ` and a uint16
-version, followed by the complete bincode request. The shared
-`write_request_value` and `encode_inference_request` helpers add this envelope;
-`decode_inference_request` verifies it before decoding fields. The fixed frame
-headers and the separate versioned OpenAI wire operations retain their current
-contracts.
-
-Python and Rust package versions are independent. To build this source before
-the Python release reaches PyPI:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install maturin
-maturin develop --release
-pip install 'grpcio>=1.71.2,<2' 'protobuf>=5.29,<7'
-```
-
-Released wheels use the CPython 3.10 stable ABI. gRPC is optional; a native-only
-installation imports and works without grpcio or protobuf.
+Coming from 0.1.x: upgrade and restart the engine and the Python processes
+together, which also recreates the shared-memory regions. A 0.1.x client's
+requests are rejected; there is no legacy decoder or downgrade negotiation.
+Native `OP_INFER` and `OP_INFER_STREAM` bodies start with `KIRQ` and the
+version, followed by the bincode request; `write_request_value` and
+`encode_inference_request` add this envelope and `decode_inference_request`
+checks it. Rust clients implementing `TransportClient` must implement
+`infer_request` and keep its metadata.
 
 ## Request options
 
 `KapslClient` and both gRPC clients accept these keyword options on `infer`,
-`infer_tensor`, `infer_stream`, and `infer_stream_tensors`:
+`infer_tensor`, `infer_stream` and `infer_stream_tensors`:
 
 | Option | Meaning |
 | --- | --- |
-| `timeout_ms` | Positive deadline covering connection, inference, and the entire stream |
+| `timeout_ms` | Positive deadline covering connecting, inference and the whole stream |
 | `request_id` | Caller-supplied correlation ID |
-| `priority` | `0` for latency critical; `1..255` for throughput |
+| `priority` | `0` asks for the latency-critical queue; `1`–`255` for the throughput queue |
 | `force_cpu` | Request CPU execution, subject to backend support |
 | `model_version` | Model version; gRPC resolves it before dispatch |
-| `max_new_tokens`, `min_new_tokens` | Generation length bounds |
-| `temperature`, `top_p`, `top_k`, `repetition_penalty`, `seed` | Generation overrides supported by the backend |
-| `stop_token_ids` | Native transport only; gRPC 0.3 rejects this option |
+| `max_new_tokens`, `min_new_tokens` | Generation length bounds (`min` must not exceed `max`) |
+| `temperature`, `top_p`, `top_k`, `repetition_penalty`, `seed` | Generation overrides the backend supports. `temperature` ≥ 0, `top_p` in [0, 1], `repetition_penalty` > 0 |
+| `stop_token_ids` | List of unsigned 32-bit token IDs; native transport only, the gRPC clients raise `ValueError` |
 
-Unknown options and invalid ranges raise an error before sending a request.
-Credentials come from the constructor's `api_token`, not request options.
-`additional_inputs={"mask": (shape, dtype, data)}` and `session_id` remain
-available. The engine applies scheduling and memory governance.
+The client checks options before sending: an unknown option raises
+`TypeError`, and an invalid value `TypeError` or `ValueError`. Credentials
+come from the constructor's `api_token`, never from options.
 
-The constructor's `timeout_ms` supplies a default. Passing `timeout_ms=None`
-on an inference call disables that default for that call. Health/discovery
-methods use the constructor default when their timeout argument is omitted or
-`None`.
+Engines after 0.3.1 honor `priority=0` only for an admin credential, an API key
+with the `priority:latency` scope, or a loopback client while API
+authentication is disabled; for anyone else the engine chooses the queue as if
+no priority had been sent. See the
+[kapsl-runtime authentication guide](https://kapsl.ai/docs/engine/authentication).
 
-Native requests are never automatically replayed after an I/O error, because
-the server may already have executed them. Handle retries at the application
-level with awareness of model/session side effects.
+The constructor's `timeout_ms` is the default deadline. Passing
+`timeout_ms=None` to an inference call removes it for that call. Health and
+discovery methods use the constructor default when their `timeout_ms` is
+omitted or `None`.
+
+Native requests are never replayed after an I/O error, because the engine may
+already have run them. Retry in the application, with the model's and
+session's side effects in mind.
 
 ## gRPC clients
 
 ```python
 from kapsl_sdk import KapslGrpcClient
 
-with KapslGrpcClient("127.0.0.1:9097", api_token="reader-token") as client:
-    assert client.server_live()
-    assert client.server_ready()
+with KapslGrpcClient("127.0.0.1:9097", api_token="YOUR_TOKEN") as client:
+    assert client.server_live() and client.server_ready()
     print(client.server_metadata())
     print(client.list_models())
     print(client.model_metadata("my-model"))
@@ -89,46 +76,45 @@ with KapslGrpcClient("127.0.0.1:9097", api_token="reader-token") as client:
     )
 ```
 
-The configured port must be the engine's `--grpc-port`, distinct from its native
-TCP listener. `model_id` accepts a model name or a numeric ID. The primary
-input name defaults to `input`; use `input_name` to match model metadata.
-Numeric tensor bytes must be little endian and match their shape. String
-tensors contain one UTF-8 value with shape `[1]`; the client supplies the OIP
-BYTES length prefix. The current service returns one output tensor.
-
-Discovery methods expose generated protobuf messages, except `server_live`,
-`server_ready`, and `model_ready` (booleans), and `list_models` (a list of model
-messages). Advanced callers can use `client.inference_stub`,
-`client.streaming_stub`, and `kapsl_sdk.grpc_protocol` directly.
-
-The gRPC clients use `Authorization: Bearer ...` metadata. The engine's shared
-authorization adapter accepts public API reader tokens and scopes session IDs.
-Native TCP used only the separately configured `KAPSL_TCP_AUTH_TOKEN` up to
-engine 0.3.1. Later engines also accept public API reader tokens there and
-scope native session IDs the same way; see
-[Authentication](authentication.md).
-
-For a TLS endpoint, set `tls=True`. `root_certificates` accepts CA PEM bytes;
-mutual TLS additionally takes `private_key` and `certificate_chain` PEM bytes.
-The current engine gRPC listener is plaintext, so TLS requires a terminating
-proxy. `max_message_bytes` configures both client send and receive limits
-(default 16 MiB); the server also enforces its own limit.
+- **Port.** Connect to the engine's `--grpc-port` (9097 in these examples), not
+  its native TCP port. The engine needs the `grpc-server` build feature. The
+  constructor's default target, `127.0.0.1:9096`, is the native TCP default,
+  so always pass the target.
+- **Models and inputs.** `model_id` is a model name or numeric ID. The primary
+  input is named `input` unless you pass `input_name` to match the model
+  metadata. The service returns one output tensor.
+- **Tensors.** Numeric bytes must be little endian and match the shape. A
+  `string` tensor holds one UTF-8 value with shape `[1]`; the client adds the
+  BYTES length prefix.
+- **Discovery.** `server_live`, `server_ready` and `model_ready` return
+  booleans, `list_models` a list of model messages, and `server_metadata` and
+  `model_metadata` the generated protobuf messages. `client.inference_stub`,
+  `client.streaming_stub` and the `kapsl_sdk.grpc_protocol` module give direct
+  access to the generated stubs and messages.
+- **Authentication.** The token travels as `authorization: Bearer` metadata;
+  the engine needs reader access and scopes session IDs to the credential.
+  See [Authentication](./authentication.md).
+- **TLS.** Set `tls=True`. `root_certificates` takes CA PEM bytes; mutual TLS
+  also takes `private_key` and `certificate_chain` PEM bytes. The engine's gRPC
+  listener is plaintext, so TLS needs a terminating proxy in front of it.
+- **Message size.** `max_message_bytes` (default 16 MiB) limits both sending
+  and receiving; the engine enforces its own limit too.
 
 ## Stream ownership and async use
 
-`infer_stream` yields `bytes`. `infer_stream_tensors` yields immutable `Tensor`
-objects with `data`, `shape`, and `dtype`. gRPC tensors also include output name,
-model name/version, and request ID.
+`infer_stream` yields `bytes`; `infer_stream_tensors` yields immutable `Tensor`
+objects with `data`, `shape` and `dtype`. gRPC tensors also carry the output
+name, model name and version, and request ID.
 
-Use a context manager when stopping early. `close()`/`cancel()` interrupts a
-blocked reader; closing a client cancels its active requests and streams.
-Deadlines expire even while the caller is not reading. A server error ends
-iteration after raising once.
+Use a context manager when stopping early. `close()` and `cancel()` interrupt a
+blocked read, and closing a client cancels its active requests and streams. A
+deadline expires even while the caller is not reading. A server error is
+raised once and ends iteration.
 
 ```python
 from kapsl_sdk import KapslClient
 
-with KapslClient(api_token="native-token") as client:
+with KapslClient(api_token="YOUR_TOKEN") as client:
     with client.infer_stream(0, [1], "string", b"Hello", timeout_ms=30_000) as stream:
         for chunk in stream:
             if should_stop(chunk):
@@ -136,15 +122,15 @@ with KapslClient(api_token="native-token") as client:
             consume(chunk)
 ```
 
-Native streams also support `async for` and `async with`; reading runs on a
-worker thread and task cancellation closes the underlying connection.
-`AsyncKapslGrpcClient` uses `grpc.aio` for both unary calls and streams:
+Native streams also support `async for` and `async with`: reads run on a
+worker thread, and cancelling the task closes the connection.
+`AsyncKapslGrpcClient` uses `grpc.aio` for unary calls and streams:
 
 ```python
 from kapsl_sdk import AsyncKapslGrpcClient
 
 async def generate():
-    async with AsyncKapslGrpcClient("127.0.0.1:9097", api_token="reader-token") as client:
+    async with AsyncKapslGrpcClient("127.0.0.1:9097", api_token="YOUR_TOKEN") as client:
         assert await client.server_ready()
         async with client.infer_stream_tensors(
             "my-model", [1], "string", b"Hello", timeout_ms=30_000,
@@ -153,19 +139,23 @@ async def generate():
                 consume(tensor.data)
 ```
 
-Async gRPC client/stream `close()` methods must be awaited; stream `cancel()` is
-synchronous. Native failures raise `ConnectionError`, `RuntimeError`, or
-`TimeoutError`; gRPC failures preserve `grpc.RpcError`/`grpc.aio.AioRpcError`
-status codes.
+Await the async client's and its streams' `close()`; a stream's `cancel()` is
+synchronous. Native failures raise `ConnectionError`, `RuntimeError` or
+`TimeoutError`; gRPC failures keep their status code in `grpc.RpcError` or
+`grpc.aio.AioRpcError`.
 
-SHM and hybrid clients expose unary `infer(shape, dtype, data, *, model_id=0)`
-and return bytes. They use process-shared leases and direct-SHM mailboxes for
-concurrent calls. Streaming, named inputs, sessions, and request options use
-the native or gRPC clients.
+The shared-memory and hybrid clients are unary only; see
+[Client Types](./client-types.md#kapslshmclient-and-kapslhybridclient).
 
-## Validation and generation
+## Not covered by the SDK
 
-Build and install the wheel before testing, so packaging omissions are caught:
+WebSocket and bidirectional generation controls, TLS on native TCP, HTTP tensor
+and media inference (`/api/models/{id}/infer`), the Responses API, hot swap,
+RAG, extension management, and models with several output tensors.
+
+## Development and tests
+
+Build and install a wheel before testing, so packaging mistakes are caught:
 
 ```bash
 pip install maturin pytest
@@ -174,12 +164,15 @@ cargo build -p kapsl-communication --example python_test_server --locked
 python scripts/test-python-wheel.py
 ```
 
-The fixture runs current TCP, local IPC, SHM, hybrid, and gRPC servers with an
-echo scheduler. Tests cover metadata/auth, cancellation/deadlines, Unicode,
-typed output, concurrent SHM calls, and rejection of a captured 0.1.23 request.
-These tests do not exercise a model backend or GPU execution.
+The fixture runs TCP, local IPC, shared-memory, hybrid and gRPC servers with an
+echo scheduler. The tests cover metadata and authentication, cancellation and
+deadlines, Unicode, typed output, concurrent shared-memory calls, and rejection
+of a captured 0.1.23 request. They do not exercise a model backend or a GPU.
+The release workflow runs them on every platform before publishing.
 
-Generated clients are checked in. Regenerate in a separate environment with
-`grpcio-tools==1.71.2`, then run `python scripts/generate-python-grpc.py`.
-`--check` verifies consistency with the crate's canonical protos. A private
-protobuf descriptor pool allows importing Triton and Kapsl in the same process.
+The generated gRPC modules are checked in. To regenerate them, install
+`grpcio-tools==1.71.2` in a separate environment and run
+`python scripts/generate-python-grpc.py`; `--check` verifies that they match the
+protos in `crates/kapsl-grpc/proto`. The modules use a private protobuf
+descriptor pool, so Triton's client and `kapsl_sdk` can be imported in the same
+process.
