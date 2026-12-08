@@ -19,6 +19,23 @@ introduced the current transport protocols. Older native request layouts and
 SHM protocols are rejected. Coming from 0.1.x, see the
 [0.2.0 migration guide](docs/python-sdk-0.2.md).
 
+## What's new in 0.4.0
+
+Version 0.4.0 removes two things that never worked, so code that used them
+needs a change:
+
+- `KapslGrpcClient` and `AsyncKapslGrpcClient` need a `target`. The old
+  default, `127.0.0.1:9096`, is the engine's native TCP port, and the engine
+  has no default gRPC port: pass the `--grpc-port` you started it with, for
+  example `KapslGrpcClient("127.0.0.1:9097")`.
+- `list_voices()` and `load_voice()` are removed. No wheel ever contained a
+  voice file, so they returned an empty list or raised `FileNotFoundError`.
+  Load your Kokoro voice file yourself; see [TTS & Voices](docs/tts-voices.md).
+
+The wheel is built with serde_json 1.0.157 (RUSTSEC-2026-0649,
+RUSTSEC-2026-0650). The native, SHM, hybrid, gRPC and HTTP protocols and the
+supported engines are those of 0.3.x.
+
 ## What's new in 0.3.1
 
 Version 0.3.1 is a documentation release. The client code and the native,
