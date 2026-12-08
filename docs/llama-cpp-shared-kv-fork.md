@@ -19,9 +19,10 @@ are in [Backend-neutral KV integration](./backend-kv-integration.md#llamacpp).
   `device_base_ptr()`. `CrossDevicePoolScheduler` handles GPU-wide admission,
   migration and CPU offload, `PrefixBlockCache` refcounts reusable prompt
   blocks, and `CpuBlockStore` holds evicted blocks.
-- **Bridge** (`kapsl-llm`, `src/gguf/backend.rs`): builds the pool descriptor,
-  implements its callbacks, and decides per model whether the shared path can
-  be used.
+- **Bridge** (`kapsl-llm`, `src/gguf/backend/`): builds the pool descriptor
+  (`shared_pool.rs`), implements its callbacks (`kv_reserve.rs`,
+  `kv_prefix_reserve.rs`), and decides per model whether the shared path can
+  be used (`kv_support.rs`).
 
 ## What the fork adds
 

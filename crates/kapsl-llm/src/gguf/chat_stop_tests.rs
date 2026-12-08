@@ -15,6 +15,9 @@ use super::*;
 use kapsl_engine_api::{
     BinaryTensorPacket, Engine, InferenceRequest, RequestMetadata, TensorDtype,
 };
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::LlamaModel;
+use llama_cpp_2::token::LlamaToken;
 use std::path::PathBuf;
 
 const QWEN_ENDOFTEXT: i32 = 151_643;

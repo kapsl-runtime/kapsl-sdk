@@ -1,5 +1,7 @@
 use super::*;
 use kapsl_engine_api::CancellationToken;
+use llama_cpp_2::token::LlamaToken;
+use std::collections::VecDeque;
 
 struct DropEvent {
     events: Arc<Mutex<Vec<(i32, &'static str)>>>,
