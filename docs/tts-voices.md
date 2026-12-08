@@ -2,11 +2,10 @@
 
 ## Voice embeddings
 
-`list_voices()` returns the names of the `.bin` voice files in the installed
-`kapsl_sdk` package directory, and `load_voice(name)` returns one file's bytes
-(raising `FileNotFoundError`, with the available names, for an unknown name).
-The published wheels contain no voice files, so `list_voices()` returns an
-empty list; load the Kokoro voice file you use yourself.
+The SDK ships no voice files; load the Kokoro voice file you use yourself.
+Versions up to 0.3.1 exported `list_voices()` and `load_voice()`, which looked
+for voice files in the package directory. No wheel ever contained one, so they
+are removed.
 
 A voice file is a sequence of `float32` style vectors of dimension 256, one per
 input token length. Reshaped as `(-1, 1, 256)`, `voices[i]` is the style vector

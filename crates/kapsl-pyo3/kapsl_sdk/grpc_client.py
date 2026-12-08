@@ -245,7 +245,7 @@ class KapslGrpcClient:
                  session_id, options, input_name):
         values = request_options(options, self._timeout_ms)
         if "stop_token_ids" in values:
-            raise ValueError("stop_token_ids is not supported by the gRPC 0.3 API")
+            raise ValueError("stop_token_ids is not supported over gRPC")
         request = self._inference.ModelInferRequest(
             model_name=_model_name(model_id),
             model_version=values.pop("model_version", ""),

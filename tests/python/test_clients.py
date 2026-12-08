@@ -347,7 +347,6 @@ def test_shm_clients_use_current_layout_and_isolate_concurrent_calls(server, tra
 
 def test_wheel_contains_helpers_and_generated_clients():
     assert kapsl_sdk.__version__ == version("kapsl-sdk")
-    assert callable(kapsl_sdk.list_voices)
     from kapsl_sdk.grpc_protocol import inference
     assert inference.ModelInferRequest.__module__.startswith("kapsl_sdk.")
     assert Path(kapsl_sdk.__file__).with_name("py.typed").is_file()
