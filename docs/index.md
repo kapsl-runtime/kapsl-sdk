@@ -1,39 +1,31 @@
-# kapsl-sdk
+# kapsl-sdk documentation
 
-`kapsl-sdk` is the official Python client library for [kapsl-runtime](https://kapsl.ai) — a high-performance Rust-based inference runtime for local and embedded AI model execution.
+`kapsl-sdk` is the Python client library for [kapsl-runtime](https://kapsl.ai),
+published on PyPI under that name. It is a client only: it needs a running
+`kapsl-runtime`. This repository also holds the Rust crates that the engine and
+the backend integrations build on.
 
-Use `kapsl-sdk` to connect a Python application to a running `kapsl-runtime` instance and run inference over any packaged model.
+## Python SDK
 
-## What it provides
+| Page | Contents |
+|------|----------|
+| [Installation](./installation.md) | Install, platforms, building from source |
+| [Quick Start](./quickstart.md) | First inference |
+| [Client Types](./client-types.md) | Native, gRPC, HTTP, shared-memory and hybrid clients, and the engine settings each needs |
+| [Inference](./inference.md) | `infer()`, `infer_tensor()`, `additional_inputs`, sessions |
+| [Streaming](./streaming.md) | `infer_stream()` and `infer_stream_tensors()` |
+| [Authentication](./authentication.md) | Tokens and roles for each transport |
+| [Python SDK guide](./python-sdk-0.2.md) | Compatibility, request options, gRPC and async clients, testing |
+| [TTS & Voices](./tts-voices.md) | Kokoro TTS inputs and voice embeddings |
+| [API Reference](./api-reference.md) | Every class and method |
 
-- **`KapslClient`** — general-purpose client over Unix socket, TCP, or Windows named pipe
-- **`KapslShmClient`** — zero-copy shared-memory client for maximum local throughput
-- **`KapslHybridClient`** — combines IPC signaling with shared-memory payloads
-- Bundled voice embeddings for TTS models (`load_voice`, `list_voices`)
-- CPython 3.10 – 3.14 support via PyO3 / Maturin
+## Rust crates and backend contracts
 
-## When to use it
-
-Use `kapsl-sdk` when your Python service or tool needs to:
-
-- Run inference on an AI model hosted by `kapsl-runtime`
-- Stream token-by-token output from an LLM
-- Send multi-input inference requests (e.g., Kokoro TTS, diffusion models)
-- Call the runtime from a backend service with low latency requirements
-
-`kapsl-sdk` is a **client library**, not the runtime server itself. You need a running `kapsl-runtime` process to use it.
-
-## Navigation
-
-| Page | Description |
-|------|-------------|
-| [Installation](./installation.md) | Install the package and requirements |
-| [Quick Start](./quickstart.md) | Run your first inference in minutes |
-| [Client Types](./client-types.md) | Choosing the right transport |
-| [Authentication](./authentication.md) | API token setup |
-| [Inference](./inference.md) | `infer()`, `infer_tensor()`, `additional_inputs` |
-| [Streaming](./streaming.md) | Token-by-token streaming with `infer_stream()` |
-| [TTS & Voices](./tts-voices.md) | Kokoro TTS and bundled voice embeddings |
-| [API Reference](./api-reference.md) | Full method signatures and parameters |
-| [llama.cpp Shared KV Fork](./llama-cpp-shared-kv-fork.md) | Fork plan for llama.cpp + Kapsl GPU-wide KV pooling |
-| [Backend-neutral KV Integration](./backend-kv-integration.md) | KV tiers, opaque mode, shared-pool contract, and adapter strategy |
+| Page | Contents |
+|------|----------|
+| [gRPC transport](./grpc.md) | `kapsl-grpc` service contract, request parameters, client generation |
+| [Backend-neutral KV integration](./backend-kv-integration.md) | `kapsl-kv-abi`: tiers, opaque mode, shared pools, participant configuration |
+| [Shared-pool conformance](./backend-kv-conformance.md) | Tests a backend must pass before it may claim `shared_pool` |
+| [llama.cpp shared KV](./llama-cpp-shared-kv-fork.md) | The llama.cpp fork that runs attention on Kapsl-owned KV blocks |
+| [GGUF memory accounting](./gguf-memory-accounting.md) | How the GGUF backend plans and reports device memory |
+| [Native backend integrations](./native-backend-integrations.md) | `kapsl-backend-abi`, repository boundary, ORT packs |
