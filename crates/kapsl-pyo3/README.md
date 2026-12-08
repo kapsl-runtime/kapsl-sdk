@@ -66,6 +66,14 @@ with `infer(shape, dtype, data, *, model_id=0)`. All tensor clients return bytes
 objects on native/gRPC clients. SHM uses request-owned response mailboxes and
 shared allocation leases to isolate concurrent requests.
 
+## Version 0.4.0
+
+Breaking: `KapslGrpcClient` and `AsyncKapslGrpcClient` need a `target` (the
+engine's `--grpc-port`; the old default, `127.0.0.1:9096`, is the native TCP
+port), and `list_voices()` and `load_voice()` are removed, because no wheel
+ever contained a voice file. Built with serde_json 1.0.157 (RUSTSEC-2026-0649,
+RUSTSEC-2026-0650). Protocols and supported engines are those of 0.3.x.
+
 ## Version 0.3.1
 
 Documentation release: the client code and the protocols are those of
