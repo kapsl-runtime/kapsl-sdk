@@ -85,11 +85,11 @@ for the full table and known engine 0.3.0 behaviour.
 
 ## Version 0.2.0 migration
 
-Upgrade and restart the Python clients and engine together. This Python
-version uses `kapsl-transport`, `kapsl-ipc`, `kapsl-shm`, and
-`kapsl-communication` 0.4.0 with SHM protocol/region version 3, and
-`kapsl-grpc` 0.3.0. Old native encodings and SHM layouts are rejected. There is
-no fallback decoder, unleased memory access, or automatic inference replay.
+Upgrade and restart the Python clients and engine together. 0.2.0 changed
+the native encoding and moved shared memory to protocol/region version 3; old
+native encodings and SHM layouts are rejected, and engine 0.2.8 or later is
+required. There is no fallback decoder, unleased memory access, or automatic
+inference replay.
 
 Request options include timeouts, priority, force-CPU, request/model IDs, and
 supported generation controls. The engine remains responsible for scheduling,
@@ -100,7 +100,6 @@ from loopback once the engine has API authentication enabled; engines up to
 gRPC connections require a TLS endpoint such as a terminating proxy.
 
 See the [migration and API guide](https://github.com/kapsl-runtime/kapsl-sdk/blob/main/docs/python-sdk-0.2.md).
-The package includes `list_voices()` and `load_voice()` for bundled embeddings.
 
 ## License
 

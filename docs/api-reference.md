@@ -268,18 +268,6 @@ Frozen dataclass yielded by `infer_stream_tensors`: `data: bytes`,
 `shape: tuple[int, ...]`, `dtype: str`, and from gRPC also `name`,
 `model_name`, `model_version` and `request_id`.
 
-## list_voices() / load_voice()
-
-```python
-list_voices() -> list[str]
-load_voice(name: str) -> bytes
-```
-
-`list_voices()` returns the sorted names (without `.bin`) of the voice files in
-the package directory; `load_voice` returns one file's raw `float32` bytes and
-raises `FileNotFoundError` for an unknown name. The published wheels ship no
-voice files; see [TTS & Voices](./tts-voices.md).
-
 ## Supported dtypes
 
 | String | Aliases | NumPy type | Bytes per element |

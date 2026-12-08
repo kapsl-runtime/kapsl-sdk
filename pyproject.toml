@@ -40,4 +40,4 @@ manifest-path = "crates/kapsl-pyo3/Cargo.toml"
 module-name = "kapsl_sdk.kapsl_sdk"
 python-source = "crates/kapsl-pyo3"
 features = ["pyo3/extension-module"]
-include = ["crates/kapsl-pyo3/kapsl_sdk/*.bin", "crates/kapsl-pyo3/kapsl_sdk/py.typed", "patches/**/*", "LICENSE", "NOTICE"]
+include = ["crates/kapsl-pyo3/kapsl_sdk/py.typed", "patches/**/*", "LICENSE", "NOTICE"]
