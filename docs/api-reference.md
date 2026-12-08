@@ -86,7 +86,7 @@ Needs `pip install 'kapsl-sdk[grpc]'`.
 
 ```python
 KapslGrpcClient(
-    target: str = "127.0.0.1:9096",
+    target: str,
     *,
     api_token: str | None = None,
     tls: bool = False,
@@ -98,8 +98,8 @@ KapslGrpcClient(
 )
 ```
 
-`AsyncKapslGrpcClient` takes the same arguments. Pass the engine's
-`--grpc-port` as `target`; the default port is the native TCP default. PEM
+`AsyncKapslGrpcClient` takes the same arguments. `target` is required: the
+engine's `--grpc-port`, which has no default. PEM
 values are bytes, `private_key` and `certificate_chain` go together, and
 certificates require `tls=True`.
 

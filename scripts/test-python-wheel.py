@@ -41,7 +41,7 @@ with kapsl_sdk.KapslClient() as client:
 with kapsl_sdk.KapslHttpClient('http://127.0.0.1:9095') as client:
     assert client.protocol() == 'http'
 try:
-    kapsl_sdk.KapslGrpcClient()
+    kapsl_sdk.KapslGrpcClient('127.0.0.1:9097')
 except ImportError as error:
     assert 'kapsl-sdk[grpc]' in str(error)
 else:

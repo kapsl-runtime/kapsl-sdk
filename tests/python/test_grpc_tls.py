@@ -85,6 +85,14 @@ def test_tls_and_mutual_tls_credentials(tls_endpoint):
 
 def test_invalid_tls_configuration_is_rejected():
     with pytest.raises(ValueError, match="requires tls=True"):
-        KapslGrpcClient(root_certificates=b"certificate")
+        KapslGrpcClient("127.0.0.1:1", root_certificates=b"certificate")
     with pytest.raises(ValueError, match="Both private_key and certificate_chain"):
-        KapslGrpcClient(tls=True, private_key=b"private key")
+        KapslGrpcClient("127.0.0.1:1", tls=True, private_key=b"private key")
+
+
+def test_target_is_required():
+    for client_class in (KapslGrpcClient, AsyncKapslGrpcClient):
+        with pytest.raises(TypeError, match="target"):
+            client_class()
+        with pytest.raises(ValueError, match="nonempty"):
+            client_class("  ")

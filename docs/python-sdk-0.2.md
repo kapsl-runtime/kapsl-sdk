@@ -77,9 +77,9 @@ with KapslGrpcClient("127.0.0.1:9097", api_token="YOUR_TOKEN") as client:
 ```
 
 - **Port.** Connect to the engine's `--grpc-port` (9097 in these examples), not
-  its native TCP port. The engine needs the `grpc-server` build feature. The
-  constructor's default target, `127.0.0.1:9096`, is the native TCP default,
-  so always pass the target.
+  its native TCP port. The engine needs the `grpc-server` build feature.
+  `target` is required; versions up to 0.3.1 defaulted it to
+  `127.0.0.1:9096`, the native TCP port.
 - **Models and inputs.** `model_id` is a model name or numeric ID. The primary
   input is named `input` unless you pass `input_name` to match the model
   metadata. The service returns one output tensor.
