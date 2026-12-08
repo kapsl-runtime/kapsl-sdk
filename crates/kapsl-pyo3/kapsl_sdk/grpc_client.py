@@ -130,7 +130,7 @@ class KapslGrpcClient:
     _async = False
 
     def __init__(
-        self, target="127.0.0.1:9096", *, api_token=None, tls=False,
+        self, target, *, api_token=None, tls=False,
         root_certificates=None, private_key=None, certificate_chain=None,
         timeout_ms=None, max_message_bytes=16 * 1024 * 1024,
     ):
