@@ -56,8 +56,6 @@ checks = [
   "cargo check -p kapsl-hal --features nvml --locked",
 ]
 
-[crate.kapsl-kernels]
-
 [crate.kapsl-kv-abi]
 checks = [
   "cargo test -p kapsl-kv-abi --locked",

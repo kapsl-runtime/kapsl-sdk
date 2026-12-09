@@ -1,7 +1,3 @@
-#[cfg(feature = "gguf-native")]
-use crate::gguf_native::GgufNativeBackend;
-#[cfg(feature = "native")]
-use crate::native::NativeBackend;
 use crate::onnx::{ExecutionProvider, OnnxBackend, OnnxBackendBuilder};
 use crate::provider_compat::{resolve_onnx_accelerator_provider, OnnxAcceleratorProvider};
 use kapsl_core::loader::Manifest;
@@ -10,14 +6,8 @@ use kapsl_core::HardwareRequirements;
 use kapsl_core::ProviderPolicy;
 use kapsl_engine_api::Engine;
 use kapsl_hal::device::DeviceInfo;
-#[cfg(any(
-    feature = "gguf-native",
-    feature = "native",
-    feature = "gguf-cuda-shared-kv"
-))]
-use kapsl_hal::gpu_arena::GpuDevicePool;
-#[cfg(any(feature = "gguf-native", feature = "gguf-cuda-shared-kv"))]
-use kapsl_hal::gpu_arena::GpuPoolHandle;
+#[cfg(feature = "gguf-cuda-shared-kv")]
+use kapsl_hal::gpu_arena::{GpuDevicePool, GpuPoolHandle};
 use kapsl_llm::llm_backend::LLMBackend;
 use kapsl_llm::GgufBackend;
 #[cfg(target_os = "windows")]
@@ -28,11 +18,7 @@ use ort::execution_providers::{
     ROCmExecutionProvider, TensorRTExecutionProvider,
 };
 use ort::session::builder::GraphOptimizationLevel;
-#[cfg(any(
-    feature = "gguf-native",
-    feature = "native",
-    feature = "gguf-cuda-shared-kv"
-))]
+#[cfg(feature = "gguf-cuda-shared-kv")]
 use std::sync::Arc;
 
 /// Whether ORT should draw device memory from the registered Kapsl pool for
@@ -115,8 +101,8 @@ fn unimplemented_engine_error(kind: EngineKind) -> String {
 }
 
 /// Pooled GGUF tasks (embed, rerank, classify) always run on llama.cpp
-/// pooling, whichever generation backend this build compiles in: the native
-/// GGUF kernels and the shared-KV path serve the decode loop only.
+/// pooling, whichever generation backend this build compiles in: the
+/// shared-KV path serves the decode loop only.
 fn create_gguf_pooled_backend(
     engine_kind: EngineKind,
     manifest: &Manifest,
@@ -136,20 +122,19 @@ fn create_gguf_pooled_backend(
 
 /// Resolve and validate the model contract before any provider-specific path is
 /// considered. This is the final fail-closed boundary protecting ONNX Runtime:
-/// unsupported formats and SafeTensors without the native backend must never
-/// reach the generic ONNX fallback below.
+/// unsupported formats and SafeTensors must never reach the generic ONNX
+/// fallback below.
 fn resolve_dispatch_engine_kind(manifest: &Manifest) -> Result<EngineKind, String> {
     EngineKind::validate(manifest).map_err(|error| format!("invalid model contract: {error}"))?;
     let kind = EngineKind::resolve(manifest);
     if !kind.is_implemented() {
         return Err(unimplemented_engine_error(kind));
     }
-    #[cfg(not(feature = "native"))]
     if kind == EngineKind::Native {
         return Err(
-            "SafeTensors selected the native model backend, but this binary was compiled without \
-             the `native` feature. Refusing to pass SafeTensors weights to ONNX Runtime; use a \
-             native-enabled binary or an explicitly configured external serving backend"
+            "SafeTensors selected the native model backend, which this library does not contain. \
+             Refusing to pass SafeTensors weights to ONNX Runtime; use an explicitly configured \
+             external serving backend"
                 .to_string(),
         );
     }
@@ -462,20 +447,7 @@ impl BackendFactory {
             return create_gguf_pooled_backend(engine_kind, manifest, device_id as usize);
         }
 
-        // GGUF: prefer native CUDA kernels when gguf-native feature is compiled in.
-        #[cfg(feature = "gguf-native")]
-        if engine_kind.is_gguf() {
-            let device_id = manifest.hardware_requirements.device_id.unwrap_or(0);
-            log::info!(
-                "✓ Using GgufNativeBackend (GGUF loader + native CUDA), device {}",
-                device_id
-            );
-            return crate::gguf_native::GgufNativeBackend::new(device_id as i32)
-                .map(|b| Box::new(b) as Box<dyn Engine>)
-                .map_err(|e| format!("GgufNativeBackend init failed: {e}"));
-        }
-
-        #[cfg(all(feature = "gguf-cuda-shared-kv", not(feature = "gguf-native")))]
+        #[cfg(feature = "gguf-cuda-shared-kv")]
         if engine_kind.is_gguf() {
             let device_id = manifest.hardware_requirements.device_id.unwrap_or(0);
             log::info!(
@@ -489,24 +461,11 @@ impl BackendFactory {
         }
 
         // GGUF: fallback to llama.cpp-backed GgufBackend.
-        #[cfg(not(any(feature = "gguf-native", feature = "gguf-cuda-shared-kv")))]
+        #[cfg(not(feature = "gguf-cuda-shared-kv"))]
         if engine_kind.is_gguf() {
             let device_id = manifest.hardware_requirements.device_id.unwrap_or(0);
             log::info!("✓ Using GgufBackend (llama.cpp)");
             return Ok(Box::new(GgufBackend::new_on_device(device_id as usize)));
-        }
-
-        // Native CUDA: safetensors models use custom kernel backend.
-        #[cfg(feature = "native")]
-        if engine_kind == EngineKind::Native {
-            let device_id = manifest.hardware_requirements.device_id.unwrap_or(0);
-            log::info!(
-                "✓ Using NativeBackend (custom CUDA kernels), device {}",
-                device_id
-            );
-            return crate::native::NativeBackend::new(device_id)
-                .map(|b| Box::new(b) as Box<dyn Engine>)
-                .map_err(|e| format!("NativeBackend init failed: {e}"));
         }
 
         // ONNX generative path (LLMBackend): autoregressive decode over an ONNX graph.
@@ -658,31 +617,7 @@ impl BackendFactory {
             return create_gguf_pooled_backend(engine_kind, manifest, device_id);
         }
 
-        // Native safetensors: route to custom CUDA kernel backend
-        #[cfg(feature = "native")]
-        if engine_kind == EngineKind::Native {
-            log::info!(
-                "✓ Using NativeBackend (custom CUDA kernels) on device {}",
-                device_id
-            );
-            return NativeBackend::new(device_id as i32)
-                .map(|b| Box::new(b) as Box<dyn Engine>)
-                .map_err(|e| format!("NativeBackend init failed: {e}"));
-        }
-
-        // GGUF: prefer native CUDA kernels when gguf-native feature is compiled in.
-        #[cfg(feature = "gguf-native")]
-        if engine_kind.is_gguf() {
-            log::info!(
-                "✓ Using GgufNativeBackend (GGUF loader + native CUDA), device {}",
-                device_id
-            );
-            return crate::gguf_native::GgufNativeBackend::new(device_id as i32)
-                .map(|b| Box::new(b) as Box<dyn Engine>)
-                .map_err(|e| format!("GgufNativeBackend init failed: {e}"));
-        }
-
-        #[cfg(all(feature = "gguf-cuda-shared-kv", not(feature = "gguf-native")))]
+        #[cfg(feature = "gguf-cuda-shared-kv")]
         if engine_kind.is_gguf() {
             log::info!(
                 "✓ Using GgufBackend (llama.cpp CUDA + Kapsl shared KV) on device {}",
@@ -692,7 +627,7 @@ impl BackendFactory {
         }
 
         // GGUF: fallback to llama.cpp-backed GgufBackend.
-        #[cfg(not(any(feature = "gguf-native", feature = "gguf-cuda-shared-kv")))]
+        #[cfg(not(feature = "gguf-cuda-shared-kv"))]
         if engine_kind.is_gguf() {
             log::info!("✓ Using GgufBackend (llama.cpp)");
             return Ok(Box::new(GgufBackend::new_on_device(device_id)));
@@ -942,46 +877,6 @@ impl BackendFactory {
         }
     }
 
-    /// Create a GgufNativeBackend with an optional pre-shared pool handle.
-    ///
-    /// Returns the concrete (unboxed) backend so callers can call
-    /// `backend.pool_handle()` after `load()` to register the pool for sharing.
-    #[cfg(feature = "gguf-native")]
-    pub fn create_gguf_native(
-        device_id: i32,
-        handle: Option<GpuPoolHandle>,
-    ) -> Result<GgufNativeBackend, String> {
-        let mut b = GgufNativeBackend::new(device_id)
-            .map_err(|e| format!("GgufNativeBackend init failed: {e}"))?;
-        if let Some(h) = handle {
-            b = b.with_pool_handle(h);
-        }
-        Ok(b)
-    }
-
-    /// Create a GGUF native backend as a client of runtime-owned device memory.
-    #[cfg(feature = "gguf-native")]
-    pub fn create_gguf_native_device_pool(
-        device_id: i32,
-        pool: Arc<GpuDevicePool>,
-        model_id: u32,
-    ) -> Result<GgufNativeBackend, String> {
-        Self::create_gguf_native_device_pool_for_replica(device_id, pool, model_id, 0)
-    }
-
-    /// Create a GGUF native backend with model/replica-aware pool ownership.
-    #[cfg(feature = "gguf-native")]
-    pub fn create_gguf_native_device_pool_for_replica(
-        device_id: i32,
-        pool: Arc<GpuDevicePool>,
-        model_id: u32,
-        replica_id: u32,
-    ) -> Result<GgufNativeBackend, String> {
-        GgufNativeBackend::new(device_id)
-            .map(|backend| backend.with_device_pool_for_replica(pool, model_id, replica_id))
-            .map_err(|e| format!("GgufNativeBackend init failed: {e}"))
-    }
-
     /// Create the llama.cpp GGUF path over runtime-owned device memory. The
     /// model-specific view is deferred until model geometry is known.
     #[cfg(feature = "gguf-cuda-shared-kv")]
@@ -1017,29 +912,6 @@ impl BackendFactory {
         handle: Option<GpuPoolHandle>,
     ) -> Result<GgufBackend, String> {
         Ok(GgufBackend::new_cuda_shared_kv(device_id as usize, handle))
-    }
-
-    /// Create the native safetensors backend over runtime-owned device memory.
-    #[cfg(feature = "native")]
-    pub fn create_native_device_pool(
-        device_id: i32,
-        pool: Arc<GpuDevicePool>,
-        model_id: u32,
-    ) -> Result<NativeBackend, String> {
-        Self::create_native_device_pool_for_replica(device_id, pool, model_id, 0)
-    }
-
-    /// Create a native safetensors backend with model/replica-aware ownership.
-    #[cfg(feature = "native")]
-    pub fn create_native_device_pool_for_replica(
-        device_id: i32,
-        pool: Arc<GpuDevicePool>,
-        model_id: u32,
-        replica_id: u32,
-    ) -> Result<NativeBackend, String> {
-        NativeBackend::new(device_id)
-            .map(|backend| backend.with_device_pool_for_replica(pool, model_id, replica_id))
-            .map_err(|e| format!("NativeBackend init failed: {e}"))
     }
 
     /// Validate that hardware meets minimum requirements

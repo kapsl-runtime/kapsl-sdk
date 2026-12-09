@@ -56,7 +56,6 @@ release, migration, prefix-cache policy and CPU offload.
 | `gguf-cuda` | llama.cpp on CUDA with its native static KV cache; the rollback path |
 | `gguf-cuda-shared-kv` | llama.cpp on CUDA with the Kapsl KV pool |
 | `gguf-external-kv` (`kapsl-llm`) | Raw-descriptor provider for native packs; allocation stays outside the crate, pair it with `gguf-cuda` |
-| `gguf-native` (`kapsl-backends`) | A separate backend: Kapsl's own CUDA kernels and Kapsl-owned KV |
 
 In the engine, the `kapsl` crate's `cuda` feature selects
 `gguf-cuda-shared-kv`; `gguf-cuda` stays available as the native-KV rollback.
