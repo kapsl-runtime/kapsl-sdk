@@ -58,8 +58,8 @@ set by `KAPSL_GGUF_MAX_CONCURRENT`, `KAPSL_GGUF_CTX_PER_SEQ` and
 
 ## Error against measurements
 
-The reference data is `COMPUTE_BUFFER_MEASUREMENTS` in the tests of
-`src/gguf/backend.rs`: Qwen2.5-0.5B and 3B Q4_K_M on Metal with the Kapsl fork,
+The reference data is `COMPUTE_BUFFER_MEASUREMENTS` in
+`src/gguf/backend_tests.rs`: Qwen2.5-0.5B and 3B Q4_K_M on Metal with the Kapsl fork,
 `n_ubatch` 136 to 1032 and `n_ctx` 4096 to 65536 (measured 160 to 1213 MiB).
 Across those rows the raw formula is 1.0% to 5.3% above the measured buffer and
 the planned value 7.3% to 11.9% above. The two models differ by under 1%

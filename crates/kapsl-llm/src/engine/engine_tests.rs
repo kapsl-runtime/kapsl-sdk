@@ -6,14 +6,16 @@ mod tests {
         normalize_metadata_safe_load_setting, parse_host_intra_op_threads,
         parse_safe_load_env_setting, parse_safe_load_setting, resolve_prepend_bos_token_id,
         tokenizer_add_bos_token, tokenizer_declared_bos_token_id,
-        validate_scoped_device_provider_with, KvCacheMode, KvLayout, LLMEngine, LLMMetrics,
-        SafeLoadSetting, SamplingParams, SchedulerConfig, SequenceGroup,
+        validate_scoped_device_provider_with, KvLayout, LLMEngine, LLMMetrics, SafeLoadSetting,
+        SchedulerConfig, SequenceGroup,
     };
     use crate::allocation_scope::{
         DeviceAllocationClass, DeviceAllocationScope, DeviceAllocationScopeGuard,
         DeviceAllocationScopeKind, DeviceAllocationScopeProvider,
     };
+    use crate::kv_cache::KvCacheMode;
     use crate::onnx_session::{OnnxSessionConfigurator, OnnxSessionContext};
+    use crate::sequence::{FinishReason, SamplingParams, SequenceStatus};
     use half::f16;
     use kapsl_engine_api::EngineError;
     use ort::session::{builder::SessionBuilder, Session};
@@ -944,7 +946,7 @@ mod tests {
     ) -> String {
         seq.append_token_id(token_id, 0.0);
         if finished {
-            seq.status = super::super::SequenceStatus::Finished(super::super::FinishReason::Length);
+            seq.status = SequenceStatus::Finished(FinishReason::Length);
         }
         LLMEngine::decode_next_token(tokenizer, seq, token_id)
     }
@@ -1003,7 +1005,7 @@ mod tests {
         let mut seq = super::super::Sequence::new(1, String::new(), Vec::new());
 
         assert_eq!(decode_token(&tokenizer, &mut seq, 0, true), "This");
-        seq.status = super::super::SequenceStatus::Waiting;
+        seq.status = SequenceStatus::Waiting;
         seq.generated_this_turn = 0;
         seq.reset_decode_stream();
 
