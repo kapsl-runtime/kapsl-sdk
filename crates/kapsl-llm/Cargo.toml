@@ -42,7 +42,7 @@ ort = { version = "=2.0.0-rc.11", default-features = false, optional = true, fea
 # Keep the target-neutral historical provider set for embedded callers.
 # DirectML is Windows-only and must be selected explicitly. Integration packs
 # disable defaults and select the exact provider feature they package.
-default = ["gguf", "onnx-default-providers"]
+default = ["gguf", "gguf-metal", "onnx-default-providers"]
 # `onnx` alone is the portable CPU generation contract.
 onnx = ["dep:ort"]
 onnx-default-providers = ["onnx-cuda", "onnx-tensorrt", "onnx-coreml", "onnx-openvino"]
@@ -53,6 +53,9 @@ onnx-directml = ["onnx", "ort/directml"]
 onnx-openvino = ["onnx", "ort/openvino"]
 onnx-rocm = ["onnx", "ort/rocm"]
 gguf = ["dep:llama-cpp-2", "dep:llama-cpp-sys-2", "dep:kapsl-loader"]
+# Metal acceleration for GGUF on Apple targets; it changes nothing elsewhere.
+# On by default. Packs that must stay on the CPU disable default features.
+gguf-metal = ["gguf", "llama-cpp-2/metal"]
 # Opt-in CUDA acceleration for GGUF. Keep default CPU/Metal portable so Linux
 # machines without a CUDA toolkit can still build.
 gguf-cuda = ["gguf", "llama-cpp-2/cuda"]
@@ -64,25 +67,14 @@ gguf-cuda-shared-kv = ["gguf-cuda", "kapsl-hal/cuda", "dep:cudarc"]
 # the runtime registers its environment allocator.
 onnx-cuda-pool = ["onnx-cuda", "kapsl-hal/cuda"]
 
-[target.'cfg(target_os = "macos")'.dependencies.llama-cpp-2]
+[dependencies.llama-cpp-2]
 package = "kapsl-llama-cpp-2"
-version = "=0.1.146-kapsl.3"
+version = "=0.1.146-kapsl.4"
 optional = true
-features = ["metal"]
 
-[target.'cfg(target_os = "macos")'.dependencies.llama-cpp-sys-2]
+[dependencies.llama-cpp-sys-2]
 package = "kapsl-llama-cpp-sys-2"
-version = "=0.1.146-kapsl.2"
-optional = true
-
-[target.'cfg(not(target_os = "macos"))'.dependencies.llama-cpp-2]
-package = "kapsl-llama-cpp-2"
 version = "=0.1.146-kapsl.3"
-optional = true
-
-[target.'cfg(not(target_os = "macos"))'.dependencies.llama-cpp-sys-2]
-package = "kapsl-llama-cpp-sys-2"
-version = "=0.1.146-kapsl.2"
 optional = true
 
 [dev-dependencies]

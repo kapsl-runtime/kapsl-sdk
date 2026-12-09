@@ -25,6 +25,13 @@ those nodes on the device may set the option in its configurator. This hook
 uses Rust and ORT types within the integration; the engine continues to use the
 existing backend ABI.
 
+## GGUF on macOS
+
+GGUF uses Metal on Apple targets only with the `gguf-metal` feature, which is
+on by default and changes nothing on other targets. A build with
+`default-features = false` and `gguf` runs llama.cpp on the CPU and does not
+link Metal; Kapsl's CPU llama.cpp pack for macOS is built that way.
+
 ## GGUF request ownership
 
 With the `gguf` feature, `GgufSequenceAdmission` binds an integration's engine
