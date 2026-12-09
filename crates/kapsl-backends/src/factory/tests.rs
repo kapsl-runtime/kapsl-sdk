@@ -110,12 +110,11 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "native"))]
     #[test]
-    fn safetensors_without_native_feature_never_falls_back_to_onnx() {
+    fn safetensors_never_falls_back_to_onnx() {
         let error = best_backend_error(&manifest("safetensors", "model.safetensors"));
         assert!(
-            error.contains("without the `native` feature"),
+            error.contains("which this library does not contain"),
             "unexpected: {error}"
         );
         assert!(

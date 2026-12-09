@@ -1,6 +1,6 @@
 [package]
 name = "kapsl-backends"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,13 +11,9 @@ description = "Pluggable inference backends (ONNX, llama.cpp) for the Kapsl engi
 kapsl-core = { version = "0.4.0", path = "../kapsl-core" }
 kapsl-engine-api = { version = "0.3.0", path = "../kapsl-engine-api" }
 kapsl-hal = { version = "0.3.0", path = "../kapsl-hal" }
-kapsl-kernels = { version = "0.3.1", path = "../kapsl-kernels", optional = true }
-kapsl-loader = { version = "0.3.2", path = "../kapsl-loader", optional = true }
 kapsl-llm = { version = "0.4.0", path = "../kapsl-llm", features = ["gguf"] }
-cudarc = { version = "0.19", features = ["cublas"], optional = true }
 half = "2.0"
 libc = "0.2"
-rand = { version = "0.8", features = ["small_rng"] }
 log = "0.4"
 lru = "0.19.0"
 tokio = { version = "1", features = ["sync", "rt", "macros"] }
@@ -42,43 +38,9 @@ gguf-cuda-shared-kv = ["kapsl-llm/gguf-cuda-shared-kv", "kapsl-hal/cuda", "onnx-
 # ORT custom CUDA allocator backed by the runtime-owned GpuDevicePool, so ONNX
 # sessions draw device memory from the same allocation as GGUF KV views.
 onnx-cuda-pool = ["kapsl-hal/cuda", "kapsl-llm/onnx-cuda-pool"]
-# CuTe tensor-core kernels for the native backends; combine with `native` or
-# `gguf-native`. Needs nvcc and the third_party/cutlass submodule to build.
-cute = ["kapsl-kernels?/cute"]
-native = [
-    "dep:kapsl-kernels",
-    "dep:kapsl-loader",
-    "dep:cudarc",
-    "cudarc/cuda-version-from-build-system",
-    "kapsl-kernels/cuda",
-    "kapsl-hal/cuda",
-    "kapsl-hal/cublas",
-]
-gguf-native = [
-    "dep:kapsl-kernels",
-    "dep:kapsl-loader",
-    "dep:cudarc",
-    "cudarc/cuda-version-from-build-system",
-    "kapsl-kernels/cuda",
-    "kapsl-hal/cuda",
-    "kapsl-hal/cublas",
-    "dep:llama-cpp-2",
-]
 
 [target.'cfg(windows)'.dependencies]
 ort = { version = "=2.0.0-rc.11", features = ["download-binaries", "directml", "cuda", "tensorrt", "coreml", "openvino", "half", "ndarray"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ort = { version = "=2.0.0-rc.11", features = ["download-binaries", "cuda", "tensorrt", "coreml", "openvino", "half", "ndarray"] }
-
-[target.'cfg(target_os = "macos")'.dependencies.llama-cpp-2]
-package = "kapsl-llama-cpp-2"
-version = "=0.1.146-kapsl.3"
-optional = true
-features = ["metal"]
-
-[target.'cfg(not(target_os = "macos"))'.dependencies.llama-cpp-2]
-package = "kapsl-llama-cpp-2"
-version = "=0.1.146-kapsl.3"
-optional = true
-features = ["cuda"]

@@ -1895,27 +1895,22 @@ version = "0.2.1"
 
 [[package]]
 name = "kapsl-backends"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-stream",
  "async-trait",
- "cudarc",
  "futures",
  "half",
  "image",
  "kapsl-core",
  "kapsl-engine-api",
  "kapsl-hal",
- "kapsl-kernels",
- "kapsl-llama-cpp-2",
  "kapsl-llm",
- "kapsl-loader",
  "libc",
  "log",
  "lru",
  "ndarray",
  "ort",
- "rand 0.8.6",
  "rustfft",
  "serde",
  "serde_json",
@@ -2010,18 +2005,6 @@ dependencies = [
  "serde_json",
  "sys-info",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "kapsl-kernels"
-version = "0.3.1"
-dependencies = [
- "cc",
- "cudarc",
- "half",
- "kapsl-hal",
- "log",
- "rayon",
 ]
 
 [[package]]
