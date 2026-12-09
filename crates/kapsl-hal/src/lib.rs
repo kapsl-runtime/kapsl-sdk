@@ -5,6 +5,8 @@ pub mod cpu_block_store;
 #[cfg(feature = "cuda")]
 #[path = "memory/cross_device_scheduler.rs"]
 pub mod cross_device_scheduler;
+#[path = "device/cuda_ordinal.rs"]
+pub mod cuda_ordinal;
 #[path = "device/info.rs"]
 pub mod device;
 #[path = "device/mesh.rs"]

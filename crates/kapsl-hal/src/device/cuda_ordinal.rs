@@ -1,6 +1,6 @@
 //! Mapping between the engine's CUDA device ids and the CUDA runtime's ordinals.
 //!
-//! The engine inventories GPUs through NVML (`kapsl-hal`), and keys budgets,
+//! The engine inventories GPUs through NVML ([`crate::device`]), and keys budgets,
 //! pools and leases by that inventory id. The CUDA runtime numbers the same
 //! GPUs differently: fastest-first by default (`CUDA_DEVICE_ORDER`), and
 //! `CUDA_VISIBLE_DEVICES` filters and renumbers them. NVIDIA's NVML header says
@@ -47,8 +47,8 @@ pub struct CudaOrdinalMap {
 
 /// Canonical PCI bus id (`dddddddd:bb:dd.f`, lowercase hex) or `None` if malformed.
 ///
-/// The single parser every PCI comparison uses (the engine's ordinal map and the
-/// GGUF device selection). It compares **values**, not spellings: NVML writes an
+/// The single parser every PCI comparison uses (the engine's ordinal map and
+/// backends' device selection). It compares **values**, not spellings: NVML writes an
 /// 8-digit domain (`00000000:02:00.0`), the CUDA driver and ggml a 4-digit one
 /// (`0000:02:00.0`), hex digits may be upper or lower case, and a bare `bb:dd.f`
 /// means domain 0. Out-of-range fields (bus above 0xff, device above 0x1f,
