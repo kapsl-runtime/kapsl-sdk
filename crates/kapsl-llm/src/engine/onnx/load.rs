@@ -20,6 +20,8 @@ use crate::onnx_session::OnnxSessionContext;
 use kapsl_core::ProviderPolicy;
 use kapsl_engine_api::EngineError;
 use ort::ep::ExecutionProvider;
+#[cfg(target_os = "windows")]
+use ort::execution_providers::DirectMLExecutionProvider;
 use ort::execution_providers::{
     CUDAExecutionProvider, CoreMLExecutionProvider, OpenVINOExecutionProvider,
     ROCmExecutionProvider, TensorRTExecutionProvider,

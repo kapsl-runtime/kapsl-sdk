@@ -22,8 +22,6 @@ use half::f16;
 use kapsl_engine_api::EngineError;
 #[cfg(feature = "onnx-cuda-pool")]
 use kapsl_hal::gpu_arena::{PoolAllocationClass, PoolBackend, PoolOwner, PoolOwnerScope};
-#[cfg(target_os = "windows")]
-use ort::execution_providers::DirectMLExecutionProvider;
 use ort::session::{builder::SessionBuilder, Session};
 use ort::tensor::TensorElementType;
 use ort::value::DynValue;
