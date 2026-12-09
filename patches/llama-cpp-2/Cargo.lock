@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llama-cpp-2"
-version = "0.1.146-kapsl.3"
+version = "0.1.146-kapsl.4"
 dependencies = [
  "encoding_rs",
  "enumflags2",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llama-cpp-sys-2"
-version = "0.1.146-kapsl.2"
+version = "0.1.146-kapsl.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30d254c52efc2def11444bb4ef0725ea2a7fbcc02e6148d7fea1d67fe13aafe2"
 dependencies = [

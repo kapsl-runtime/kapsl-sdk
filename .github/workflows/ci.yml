@@ -189,6 +189,10 @@ jobs:
       - name: Test external KV ownership without a GPU
         run: cargo test -p kapsl-llm --no-default-features --features gguf-external-kv --lib --locked
 
+      - name: Check that GGUF links Metal only with gguf-metal
+        if: runner.os == 'macOS'
+        run: bash scripts/test-gguf-metal-opt-in.sh
+
       - name: Test Python and Triton gRPC clients
         if: runner.os == 'Linux'
         run: |
