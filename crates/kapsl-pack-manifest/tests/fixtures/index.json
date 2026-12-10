@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "runtime_version": "0.3.3",
+  "generated_at": "2026-12-10T00:00:00Z",
+  "packs": [
+    {
+      "schema_version": 1,
+      "backend": "example-native",
+      "aliases": [
+        "example_native"
+      ],
+      "profile": "cuda12",
+      "pack_version": "1.0.0",
+      "runtime_abi": 1,
+      "adapter_abi": "kapsl-backend-v1",
+      "compatible_kapsl": "=0.3.3",
+      "platform": "linux-x86_64",
+      "architecture": "x86_64",
+      "accelerator_profile": "cuda",
+      "accelerator_requirements": {
+        "kind": "cuda",
+        "execution_providers": [
+          "cuda"
+        ],
+        "implicit_cpu_fallback": false
+      },
+      "minimum_cuda": "12.4",
+      "minimum_driver": "550",
+      "execution_mode": "native",
+      "kv_mode": "shared_pool",
+      "formats": [
+        "gguf"
+      ],
+      "model_types": [
+        "causal-lm"
+      ],
+      "tasks": [
+        "generate",
+        "embed"
+      ],
+      "capabilities": {
+        "batching": true,
+        "streaming": true,
+        "cancellation": true,
+        "memory_reporting": true,
+        "governed_device_allocator": true,
+        "scoped_device_allocator": false,
+        "kv_participation": true,
+        "concurrent_inference": true
+      },
+      "memory_behavior": {
+        "device_allocation": "governed",
+        "planned_reporting": true,
+        "live_reporting": true,
+        "request_reporting": true,
+        "synchronize_before_free": true
+      },
+      "memory": {
+        "host_bytes": 67108864,
+        "accelerator_bytes": 268435456,
+        "workspace_weight_ppm": 50000,
+        "minimum_workspace_bytes": 134217728
+      },
+      "limits": {
+        "tensor_parallel": 1
+      },
+      "settings_schema": {
+        "type": "object",
+        "properties": {
+          "n_ctx": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "flash_attention": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "priority": 100,
+      "entrypoint": "lib/libexample_native.so",
+      "installed_bytes": 52428800,
+      "installer": {
+        "kind": "extract"
+      },
+      "files": {
+        "lib/libexample_native.so": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "LICENSE": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "files_blake3": {
+        "lib/libexample_native.so": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "LICENSE": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "licenses": [
+        {
+          "name": "MIT",
+          "path": "LICENSE"
+        }
+      ],
+      "artifact": "https://packs.example.invalid/0.3.3/example-native-cuda12.tar.gz",
+      "download_bytes": 20971520,
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "signature": "ZXhhbXBsZSBzaWduYXR1cmUgb25seQ=="
+    },
+    {
+      "schema_version": 1,
+      "backend": "example-managed",
+      "profile": "cu130",
+      "pack_version": "0.9.0+abc123",
+      "runtime_abi": 1,
+      "adapter_abi": "kapsl-managed-v1",
+      "compatible_kapsl": "=0.3.3",
+      "platform": "linux-x86_64",
+      "architecture": "x86_64",
+      "accelerator_profile": "cuda",
+      "accelerator_requirements": {
+        "kind": "cuda"
+      },
+      "minimum_cuda": "13.0",
+      "execution_mode": "managed",
+      "formats": [
+        "safetensors"
+      ],
+      "model_types": [
+        "causal-lm"
+      ],
+      "tasks": [
+        "generate"
+      ],
+      "capabilities": {
+        "batching": true,
+        "streaming": true,
+        "cancellation": true,
+        "memory_reporting": true,
+        "governed_device_allocator": false,
+        "scoped_device_allocator": false,
+        "kv_participation": true,
+        "concurrent_inference": true,
+        "openai_wire": true
+      },
+      "memory_behavior": {
+        "planned_reporting": true,
+        "live_reporting": true,
+        "request_reporting": true,
+        "synchronize_before_free": false
+      },
+      "memory": {
+        "host_bytes": 2147483648
+      },
+      "limits": {
+        "tensor_parallel": 8,
+        "replicas": 1
+      },
+      "settings_schema": {
+        "type": "object",
+        "properties": {
+          "max_num_seqs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enforce_eager": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "priority": 50,
+      "entrypoint": "bin/kapsl-example-adapter",
+      "installed_bytes": 4294967296,
+      "installer": {
+        "kind": "bootstrap",
+        "path": "bin/bootstrap.sh"
+      },
+      "files": {
+        "bin/kapsl-example-adapter": "1111111111111111111111111111111111111111111111111111111111111111",
+        "bin/bootstrap.sh": "2222222222222222222222222222222222222222222222222222222222222222",
+        "licenses/Apache-2.0.txt": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "licenses": [
+        {
+          "name": "Apache-2.0",
+          "path": "licenses/Apache-2.0.txt",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0"
+        }
+      ],
+      "artifact": "https://packs.example.invalid/0.3.3/example-managed-cu130.tar.gz",
+      "download_bytes": 1073741824,
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "signature": "ZXhhbXBsZSBzaWduYXR1cmUgb25seQ=="
+    }
+  ]
+}

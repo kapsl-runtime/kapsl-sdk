@@ -81,6 +81,8 @@ checks = [
 
 [crate.kapsl-monitor]
 
+[crate.kapsl-pack-manifest]
+
 [crate.kapsl-rag]
 
 [crate.kapsl-rag-sdk]

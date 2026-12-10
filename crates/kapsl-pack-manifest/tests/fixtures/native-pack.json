@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "backend": "example-native",
+  "aliases": [
+    "example_native"
+  ],
+  "profile": "cuda12",
+  "pack_version": "1.0.0",
+  "runtime_abi": 1,
+  "adapter_abi": "kapsl-backend-v1",
+  "compatible_kapsl": "=0.3.3",
+  "platform": "linux-x86_64",
+  "architecture": "x86_64",
+  "accelerator_profile": "cuda",
+  "accelerator_requirements": {
+    "kind": "cuda",
+    "execution_providers": [
+      "cuda"
+    ],
+    "implicit_cpu_fallback": false
+  },
+  "minimum_cuda": "12.4",
+  "minimum_driver": "550",
+  "execution_mode": "native",
+  "kv_mode": "shared_pool",
+  "formats": [
+    "gguf"
+  ],
+  "model_types": [
+    "causal-lm"
+  ],
+  "tasks": [
+    "generate",
+    "embed"
+  ],
+  "capabilities": {
+    "batching": true,
+    "streaming": true,
+    "cancellation": true,
+    "memory_reporting": true,
+    "governed_device_allocator": true,
+    "scoped_device_allocator": false,
+    "kv_participation": true,
+    "concurrent_inference": true
+  },
+  "memory_behavior": {
+    "device_allocation": "governed",
+    "planned_reporting": true,
+    "live_reporting": true,
+    "request_reporting": true,
+    "synchronize_before_free": true
+  },
+  "memory": {
+    "host_bytes": 67108864,
+    "accelerator_bytes": 268435456,
+    "workspace_weight_ppm": 50000,
+    "minimum_workspace_bytes": 134217728
+  },
+  "limits": {
+    "tensor_parallel": 1
+  },
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "n_ctx": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "flash_attention": {
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "priority": 100,
+  "entrypoint": "lib/libexample_native.so",
+  "installed_bytes": 52428800,
+  "installer": {
+    "kind": "extract"
+  },
+  "files": {
+    "lib/libexample_native.so": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "LICENSE": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "files_blake3": {
+    "lib/libexample_native.so": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "LICENSE": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "licenses": [
+    {
+      "name": "MIT",
+      "path": "LICENSE"
+    }
+  ]
+}
