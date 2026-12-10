@@ -4,6 +4,8 @@ pub mod auto_scaler;
 pub mod engine_kind;
 #[path = "package/loader.rs"]
 pub mod loader;
+#[path = "model/contract.rs"]
+pub mod model_contract;
 #[path = "model/registry.rs"]
 pub mod model_registry;
 #[path = "provider/pack.rs"]
@@ -18,6 +20,7 @@ pub use engine_kind::EngineKind;
 pub use loader::{
     CronJobDef, CronOverflowPolicyDef, CronPriorityDef, CronScheduleDef, Manifest, PackageLoader,
 };
+pub use model_contract::ModelContract;
 pub use model_registry::{ModelInfo, ModelRegistry, ModelStatus};
 pub use provider_pack::{
     accelerator_provider_pack_installed, AcceleratorProviderPack, ALLOW_UNMANAGED_PROVIDERS_ENV,
