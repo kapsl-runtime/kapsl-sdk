@@ -15,6 +15,8 @@
 //! arm used to select the ONNX backend.
 
 use crate::loader::Manifest;
+// Moved to `model_contract`; re-exported so `engine_kind::effective_*` keeps working.
+pub use crate::model_contract::{effective_format, effective_model_type, effective_task};
 
 /// The runtime engine family selected by a package's `framework`.
 ///
@@ -339,62 +341,6 @@ fn check_known(field: &str, value: Option<&str>, allowed: &[&str]) -> Result<(),
         }
     }
     Ok(())
-}
-
-fn norm(value: &Option<String>) -> Option<String> {
-    value
-        .as_deref()
-        .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty())
-}
-
-/// Effective model file format: the explicit `format`, else inferred from the
-/// legacy `framework`.
-pub fn effective_format(manifest: &Manifest) -> String {
-    if let Some(f) = norm(&manifest.format) {
-        return f;
-    }
-    let framework = manifest.framework.trim().to_ascii_lowercase();
-    match framework.as_str() {
-        "gguf" => "gguf",
-        "native" | "safetensors" => "safetensors",
-        "llm" | "onnx" => "onnx",
-        // Preserve the unknown value so resolution/validation can fail closed.
-        _ => framework.as_str(),
-    }
-    .to_string()
-}
-
-/// Effective model capability class: explicit `model_type`, else inferred from
-/// the legacy `framework`.
-pub fn effective_model_type(manifest: &Manifest) -> String {
-    if let Some(t) = norm(&manifest.model_type) {
-        return t;
-    }
-    match manifest.framework.trim().to_ascii_lowercase().as_str() {
-        "gguf" | "llm" => "causal-lm",
-        // onnx / safetensors / native / unknown: we don't model the architecture.
-        _ => "opaque",
-    }
-    .to_string()
-}
-
-/// Effective serving operation: explicit `task`, else defaulted from the
-/// effective model type.
-pub fn effective_task(manifest: &Manifest) -> String {
-    if let Some(t) = norm(&manifest.task) {
-        return t;
-    }
-    match effective_model_type(manifest).as_str() {
-        "causal-lm" => "generate",
-        "embedding" => "embed",
-        "seq-classifier" => "classify",
-        "detector" => "detect",
-        "asr" => "transcribe",
-        "seq2seq" => "generate",
-        _ => "forward",
-    }
-    .to_string()
 }
 
 /// Format implied by the primary model file's extension.

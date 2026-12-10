@@ -74,7 +74,7 @@ pub struct Manifest {
     /// still emitted by builds during the deprecation window. New packages also
     /// populate the orthogonal [`Manifest::format`] / [`Manifest::model_type`] /
     /// [`Manifest::task`] axes; readers prefer those when present and fall back
-    /// to `framework`. See `EngineKind` for resolution and validation.
+    /// to `framework`. See `ModelContract` for the contract a package declares.
     pub framework: String,
     pub version: String,
     pub created_at: String,
