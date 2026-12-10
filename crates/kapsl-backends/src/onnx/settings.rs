@@ -43,7 +43,7 @@ pub(crate) fn cuda_execution_providers(
 /// CUDA ordinal for an engine device id, as a load failure when the device has
 /// none (hidden from this process, unmatched): never another GPU's ordinal.
 pub(super) fn cuda_ordinal_for_load(device_id: i32, model_path: &Path) -> Result<i32, EngineError> {
-    kapsl_llm::cuda_ordinal::to_cuda_ordinal_i32(device_id).map_err(|error| {
+    kapsl_hal::cuda_ordinal::to_cuda_ordinal_i32(device_id).map_err(|error| {
         EngineError::ModelLoadError {
             path: model_path.to_string_lossy().into_owned(),
             source: Box::new(error),
@@ -55,7 +55,7 @@ pub(super) fn cuda_ordinal_for_load(device_id: i32, model_path: &Path) -> Result
 /// `None` means there is no such device for this process; the load itself fails
 /// in [`cuda_ordinal_for_load`], so a query never selects a device.
 pub(super) fn mapped_cuda_ordinal(device_id: i32) -> Option<i32> {
-    match kapsl_llm::cuda_ordinal::to_cuda_ordinal_i32(device_id) {
+    match kapsl_hal::cuda_ordinal::to_cuda_ordinal_i32(device_id) {
         Ok(ordinal) => Some(ordinal),
         Err(error) => {
             log::error!("{error}");

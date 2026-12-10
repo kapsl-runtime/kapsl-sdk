@@ -36,7 +36,7 @@ fn use_registered_env_allocator(provider: Option<&str>, device_id: i32) -> Resul
         let is_cuda = provider.is_some_and(|provider| {
             provider.eq_ignore_ascii_case("cuda") || provider.eq_ignore_ascii_case("tensorrt")
         });
-        match kapsl_llm::cuda_ordinal::to_cuda_ordinal_i32(device_id) {
+        match kapsl_hal::cuda_ordinal::to_cuda_ordinal_i32(device_id) {
             Ok(ordinal) => Ok(crate::ort_pool_allocator::is_registered(ordinal)),
             Err(error) if is_cuda => Err(error.to_string()),
             Err(error) => {

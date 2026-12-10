@@ -8,7 +8,9 @@ compile_error!("the `onnx-directml` feature is supported only on Windows");
 pub mod allocation_scope;
 #[path = "cache/block_manager.rs"]
 pub mod block_manager;
-pub mod cuda_ordinal;
+/// Moved to [`kapsl_hal::cuda_ordinal`]; re-exported here for one release so
+/// both paths reach the same process-wide map.
+pub use kapsl_hal::cuda_ordinal;
 #[cfg(feature = "onnx")]
 #[path = "engine/onnx.rs"]
 pub mod engine;
