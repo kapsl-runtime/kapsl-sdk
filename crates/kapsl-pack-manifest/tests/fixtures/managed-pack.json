@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "backend": "example-managed",
+  "profile": "cu130",
+  "pack_version": "0.9.0+abc123",
+  "runtime_abi": 1,
+  "adapter_abi": "kapsl-managed-v1",
+  "compatible_kapsl": "=0.3.3",
+  "platform": "linux-x86_64",
+  "architecture": "x86_64",
+  "accelerator_profile": "cuda",
+  "accelerator_requirements": {
+    "kind": "cuda"
+  },
+  "minimum_cuda": "13.0",
+  "execution_mode": "managed",
+  "formats": [
+    "safetensors"
+  ],
+  "model_types": [
+    "causal-lm"
+  ],
+  "tasks": [
+    "generate"
+  ],
+  "capabilities": {
+    "batching": true,
+    "streaming": true,
+    "cancellation": true,
+    "memory_reporting": true,
+    "governed_device_allocator": false,
+    "scoped_device_allocator": false,
+    "kv_participation": true,
+    "concurrent_inference": true,
+    "openai_wire": true
+  },
+  "memory_behavior": {
+    "planned_reporting": true,
+    "live_reporting": true,
+    "request_reporting": true,
+    "synchronize_before_free": false
+  },
+  "memory": {
+    "host_bytes": 2147483648
+  },
+  "limits": {
+    "tensor_parallel": 8,
+    "replicas": 1
+  },
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "max_num_seqs": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "enforce_eager": {
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "priority": 50,
+  "entrypoint": "bin/kapsl-example-adapter",
+  "installed_bytes": 4294967296,
+  "installer": {
+    "kind": "bootstrap",
+    "path": "bin/bootstrap.sh"
+  },
+  "files": {
+    "bin/kapsl-example-adapter": "1111111111111111111111111111111111111111111111111111111111111111",
+    "bin/bootstrap.sh": "2222222222222222222222222222222222222222222222222222222222222222",
+    "licenses/Apache-2.0.txt": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "licenses": [
+    {
+      "name": "Apache-2.0",
+      "path": "licenses/Apache-2.0.txt",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  ]
+}
