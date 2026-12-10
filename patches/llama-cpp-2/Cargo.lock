@@ -330,7 +330,7 @@ dependencies = [
 name = "kapsl-llama-cpp-sys-2"
 version = "0.1.146-kapsl.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30d254c52efc2def11444bb4ef0725ea2a7fbcc02e6148d7fea1d67fe13aafe2"
+checksum = "fe57079f0b0f42c7dc8fdc436bc3dc5f80b49dba4d57e1f3bcf07398d1b72dc5"
 dependencies = [
  "bindgen",
  "cc",
