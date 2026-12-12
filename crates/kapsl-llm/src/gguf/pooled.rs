@@ -26,9 +26,9 @@
 //! user's call. Batching happens within a request instead.
 
 use super::{
-    actual_gguf_placement, allocations_from_placement, gguf_allocation_id, gguf_kv_allocation_id,
+    actual_gguf_placement, allocations_from_placement, gguf_kv_allocation_id,
     gguf_scratch_allocation_id, global_gguf_backend, n_ctx_per_seq, planned_gguf_placement,
-    shared_gguf_weights, ContextMemory, GgufWeights, GGUF_INSTANCE_COUNTER,
+    ContextMemory, GgufExternalDeviceFactory, GgufWeightSource, GgufWeights, GGUF_INSTANCE_COUNTER,
 };
 use async_trait::async_trait;
 use kapsl_engine_api::{
@@ -863,6 +863,7 @@ pub struct GgufPooledBackend {
     /// per-replica compute and KV allocation ids never collide.
     instance_id: u64,
     inner: Option<PooledInner>,
+    weight_source: GgufWeightSource,
     metrics: Arc<Mutex<EngineMetrics>>,
 }
 
@@ -875,8 +876,26 @@ impl GgufPooledBackend {
             config,
             instance_id: GGUF_INSTANCE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             inner: None,
+            weight_source: GgufWeightSource::Shared,
             metrics: Arc::new(Mutex::new(EngineMetrics::new())),
         }
+    }
+
+    /// Load this replica's weights on an owner-bound ggml device.
+    pub fn with_external_device_factory(
+        mut self,
+        factory: GgufExternalDeviceFactory,
+    ) -> Result<Self, EngineError> {
+        if self.inner.is_some() {
+            return Err(EngineError::backend(
+                "cannot change the device of a loaded GGUF model",
+            ));
+        }
+        self.weight_source = GgufWeightSource::External {
+            owner: self.instance_id,
+            factory,
+        };
+        Ok(self)
     }
 
     /// The task and post-processing options this backend serves.
@@ -947,7 +966,7 @@ impl Engine for GgufPooledBackend {
         Ok(MemoryReport {
             allocations: allocations_from_placement(
                 &placement,
-                &gguf_allocation_id(model_path, self.device_id),
+                &self.weight_source.allocation_id(model_path, self.device_id),
                 &gguf_kv_allocation_id(model_path, self.instance_id),
                 &gguf_scratch_allocation_id(model_path, self.instance_id),
             ),
@@ -991,7 +1010,7 @@ impl Engine for GgufPooledBackend {
         }
         // llama.cpp must be initialized before devices or weights exist.
         global_gguf_backend()?;
-        let weights = shared_gguf_weights(model_path, self.device_id).await?;
+        let weights = self.weight_source.load(model_path, self.device_id).await?;
         let n_batch = (n_ctx_per_seq() as usize)
             .min(weights.n_ctx_train.max(1) as usize)
             .max(1);

@@ -1,7 +1,10 @@
 //! Model weights shared by the replicas of one GGUF file, the process-wide
 //! llama.cpp backend, and the allocation ids a replica reports under.
 
-use crate::gguf_backend::{gguf_env_is_truthy, gguf_model_params};
+use crate::gguf_backend::{
+    base_gguf_model_params, gguf_env_is_truthy, gguf_model_params, GgufExternalDevice,
+    GgufExternalDeviceFactory,
+};
 use kapsl_engine_api::EngineError;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::model::LlamaModel;
@@ -11,7 +14,9 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "gguf")]
 pub(super) struct GgufWeights {
     pub(super) backend: Arc<LlamaBackend>,
-    pub(super) model: Arc<LlamaModel>,
+    pub(super) model: LlamaModel,
+    // Rust drops fields in declaration order. Keep callbacks alive through model destruction.
+    _external_device: Option<GgufExternalDevice>,
     pub(super) n_ctx_train: u32,
     pub(super) allocation_id: String,
 }
@@ -33,55 +38,81 @@ fn gguf_model_key(model_path: &Path) -> std::path::PathBuf {
     std::fs::canonicalize(model_path).unwrap_or_else(|_| model_path.to_path_buf())
 }
 
-/// The llama.cpp weights for `model_path` on engine device `device_id`, loaded
-/// once and shared by every backend instance that holds them: generation
-/// replicas and pooled (embed, rerank, classify) backends alike.
-#[cfg(feature = "gguf")]
-pub(super) async fn shared_gguf_weights(
-    model_path: &Path,
-    device_id: usize,
-) -> Result<Arc<GgufWeights>, EngineError> {
-    let model_path_key = gguf_model_key(model_path);
-    let weights_key = gguf_weights_key(model_path, device_id);
+pub(super) enum GgufWeightSource {
+    Shared,
+    External {
+        owner: u64,
+        factory: GgufExternalDeviceFactory,
+    },
+}
 
-    let cached = gguf_weights_cache()
-        .lock()
-        .unwrap()
-        .get(&weights_key)
-        .and_then(|w| w.upgrade());
-
-    if let Some(shared) = cached {
-        log::info!(
-            "[gguf] Reusing shared weights for {}",
-            model_path_key.display()
-        );
-        return Ok(shared);
+impl GgufWeightSource {
+    pub(super) fn allocation_id(&self, path: &Path, device_id: usize) -> String {
+        let id = gguf_allocation_id(path, device_id);
+        match self {
+            Self::Shared => id,
+            Self::External { owner, .. } => format!("llama-gguf-replica:{owner}:{id}"),
+        }
     }
 
-    let model_path_load = model_path_key.clone();
-    let backend_for_load = global_gguf_backend()?;
-    let backend_for_closure = Arc::clone(&backend_for_load);
-    let (model, n_ctx_train) = tokio::task::spawn_blocking(move || {
-        let params = gguf_model_params(device_id)?;
-        let model = LlamaModel::load_from_file(&backend_for_closure, &model_path_load, &params)
-            .map_err(|e| EngineError::backend(format!("GGUF load failed: {e}")))?;
-        let n_ctx_train = model.n_ctx_train();
-        Ok::<_, EngineError>((model, n_ctx_train))
-    })
-    .await
-    .map_err(|e| EngineError::backend(format!("spawn_blocking join error: {e}")))??;
-
-    let arc = Arc::new(GgufWeights {
-        backend: backend_for_load,
-        model: Arc::new(model),
-        n_ctx_train,
-        allocation_id: gguf_allocation_id(&model_path_key, device_id),
-    });
-    gguf_weights_cache()
-        .lock()
-        .unwrap()
-        .insert(weights_key, Arc::downgrade(&arc));
-    Ok(arc)
+    pub(super) async fn load(
+        &self,
+        path: &Path,
+        device_id: usize,
+    ) -> Result<Arc<GgufWeights>, EngineError> {
+        let key = gguf_weights_key(path, device_id);
+        let factory = match self {
+            Self::Shared => {
+                if let Some(weights) = gguf_weights_cache()
+                    .lock()
+                    .unwrap()
+                    .get(&key)
+                    .and_then(std::sync::Weak::upgrade)
+                {
+                    log::info!("[gguf] Reusing shared weights for {}", key.0.display());
+                    return Ok(weights);
+                }
+                None
+            }
+            Self::External { factory, .. } => Some(Arc::clone(factory)),
+        };
+        let allocation_id = self.allocation_id(&key.0, device_id);
+        let model_path = key.0.clone();
+        let backend = global_gguf_backend()?;
+        let weights = tokio::task::spawn_blocking(move || {
+            let device = factory
+                .map(|open| open(device_id))
+                .transpose()
+                .map_err(|e| EngineError::backend(format!("open external ggml device: {e}")))?;
+            let params = match &device {
+                // The loaded weights retain the guard until after the model is destroyed.
+                Some(device) => unsafe {
+                    base_gguf_model_params().with_external_device(device.device)
+                },
+                None => gguf_model_params(device_id)?,
+            };
+            let model = LlamaModel::load_from_file(&backend, &model_path, &params)
+                .map_err(|e| EngineError::backend(format!("GGUF load failed: {e}")))?;
+            let n_ctx_train = model.n_ctx_train();
+            Ok::<_, EngineError>(Arc::new(GgufWeights {
+                backend,
+                model,
+                _external_device: device,
+                n_ctx_train,
+                allocation_id,
+            }))
+        })
+        .await
+        .map_err(|e| EngineError::backend(format!("spawn_blocking join error: {e}")))??;
+        if matches!(self, Self::Shared) {
+            let mut cache = gguf_weights_cache().lock().unwrap();
+            if let Some(existing) = cache.get(&key).and_then(std::sync::Weak::upgrade) {
+                return Ok(existing);
+            }
+            cache.insert(key, Arc::downgrade(&weights));
+        }
+        Ok(weights)
+    }
 }
 
 /// Identity of loaded weights: the model file and the engine device they live
@@ -157,7 +188,7 @@ pub(super) struct ContextMemory {
 #[cfg(feature = "gguf")]
 pub(super) type ComputeMemorySlot = Arc<Mutex<ContextMemory>>;
 
-// Global LlamaBackend singleton — llama.cpp allows only one backend per process.
+// Global LlamaBackend singleton â€” llama.cpp allows only one backend per process.
 #[cfg(feature = "gguf")]
 static GGUF_BACKEND: std::sync::OnceLock<Arc<LlamaBackend>> = std::sync::OnceLock::new();
 

@@ -497,6 +497,22 @@ impl LlamaModelParams {
         self
     }
 
+    /// Select a single native ggml device supplied by the caller.
+    ///
+    /// # Safety
+    /// The device must be valid for the linked ggml build and remain alive
+    /// until these parameters and every model loaded with them have been dropped.
+    #[must_use]
+    pub unsafe fn with_external_device(
+        mut self,
+        device: std::ptr::NonNull<llama_cpp_sys_2::ggml_backend_device>,
+    ) -> Self {
+        self.devices.fill(std::ptr::null_mut());
+        self.devices[0] = device.as_ptr();
+        self.params.devices = self.devices.as_mut_ptr();
+        self.with_split_mode(LlamaSplitMode::None).with_main_gpu(0)
+    }
+
     /// sets `devices`
     ///
     /// The devices are specified as indices that correspond to the ggml backend device indices.
