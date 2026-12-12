@@ -41,7 +41,9 @@ pub type GgufExternalDeviceFactory =
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gguf_backend::pooled::{GgufPooledBackend, GgufPooledConfig, GgufPooledTask};
+    use crate::gguf_backend::pooled::{
+        GgufPooledBackend, GgufPooledConfig, GgufPooledTask, GgufPooling,
+    };
     use crate::gguf_backend::{GgufBackend, GgufWeightSource};
     use kapsl_engine_api::Engine;
     use std::path::Path;
@@ -90,6 +92,9 @@ mod tests {
         let shared = GgufWeightSource::Shared.load(path, 0).await.unwrap();
         let first_weights = first.load(path, 3).await.unwrap();
         let second_weights = second.load(path, 3).await.unwrap();
+        let selected = first_weights.model.device_memory();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].0, "CPU");
         assert_eq!(first_weights.allocation_id, first.allocation_id(path, 3));
         assert_ne!(first_weights.allocation_id, second_weights.allocation_id);
         assert_ne!(first_weights.allocation_id, shared.allocation_id);
@@ -122,6 +127,20 @@ mod tests {
         assert!(err.to_string().contains("device lease denied"), "{err}");
         let err = backend.load(path).await.unwrap_err();
         assert!(err.to_string().contains("device lease denied"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn pooled_worker_retains_the_device_until_unload() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut config = GgufPooledConfig::new(GgufPooledTask::Embed);
+        config.pooling = Some(GgufPooling::Mean);
+        let mut backend = GgufPooledBackend::new(3, config)
+            .with_external_device_factory(cpu_factory(Arc::clone(&drops)))
+            .unwrap();
+        backend.load(Path::new(MODEL)).await.unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        backend.unload();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
