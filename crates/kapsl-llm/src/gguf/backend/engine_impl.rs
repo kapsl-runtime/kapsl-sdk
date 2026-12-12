@@ -439,8 +439,7 @@ impl Engine for GgufBackend {
         let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
         let scheduler_thread = std::thread::spawn(move || {
             run_scheduler(
-                &scheduler_weights.model,
-                &scheduler_weights.backend,
+                &scheduler_weights,
                 rx,
                 config,
                 metrics,
