@@ -2,10 +2,9 @@
 //! inference, streaming, and the memory and model reports.
 
 use crate::gguf_backend::{
-    allocations_from_placement, gguf_allocation_id, gguf_kv_allocation_id,
-    gguf_scratch_allocation_id, max_concurrent, planned_gguf_kv_bytes, planned_gguf_scratch_bytes,
-    run_scheduler, shared_gguf_weights, ComputeMemorySlot, ContextMemory, GgufBackend, GgufInner,
-    GgufRequest, GgufServingConfig,
+    allocations_from_placement, gguf_kv_allocation_id, gguf_scratch_allocation_id, max_concurrent,
+    planned_gguf_kv_bytes, planned_gguf_scratch_bytes, run_scheduler, ComputeMemorySlot,
+    ContextMemory, GgufBackend, GgufInner, GgufRequest, GgufServingConfig,
 };
 #[cfg(feature = "gguf-cuda-shared-kv")]
 use crate::gguf_backend::{
@@ -85,7 +84,7 @@ impl Engine for GgufBackend {
         let kv_id = gguf_kv_allocation_id(model_path, self.instance_id);
         let mut allocations = allocations_from_placement(
             &placement,
-            &gguf_allocation_id(model_path, self.device_id),
+            &self.weight_source.allocation_id(model_path, self.device_id),
             &kv_id,
             &gguf_scratch_allocation_id(model_path, self.instance_id),
         );
@@ -118,7 +117,7 @@ impl Engine for GgufBackend {
         // The device pool's legacy view: CUDA devices only, weights and scratch.
         let allocations = allocations_from_placement(
             &placement,
-            &gguf_allocation_id(model_path, self.device_id),
+            &self.weight_source.allocation_id(model_path, self.device_id),
             &gguf_kv_allocation_id(model_path, self.instance_id),
             &gguf_scratch_allocation_id(model_path, self.instance_id),
         )
@@ -136,7 +135,7 @@ impl Engine for GgufBackend {
     }
 
     async fn load(&mut self, model_path: &Path) -> Result<(), EngineError> {
-        let weights = shared_gguf_weights(model_path, self.device_id).await?;
+        let weights = self.weight_source.load(model_path, self.device_id).await?;
 
         let config = GgufServingConfig::from_model(&weights.model, weights.n_ctx_train);
         #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
@@ -433,16 +432,15 @@ impl Engine for GgufBackend {
         }
 
         let (tx, rx) = std_mpsc::channel::<GgufRequest>();
-        let model_clone = Arc::clone(&weights.model);
-        let backend_clone = Arc::clone(&weights.backend);
+        let scheduler_weights = Arc::clone(&weights);
         let metrics = Arc::clone(&self.metrics);
         let compute_memory: ComputeMemorySlot = Arc::new(Mutex::new(ContextMemory::default()));
         let compute_memory_clone = Arc::clone(&compute_memory);
         let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
         let scheduler_thread = std::thread::spawn(move || {
             run_scheduler(
-                model_clone,
-                backend_clone,
+                &scheduler_weights.model,
+                &scheduler_weights.backend,
                 rx,
                 config,
                 metrics,

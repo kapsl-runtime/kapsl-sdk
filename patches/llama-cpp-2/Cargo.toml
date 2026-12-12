@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "kapsl-llama-cpp-2"
-version = "0.1.146-kapsl.4"
+version = "0.1.146-kapsl.5"
 build = "build.rs"
 autolib = false
 autobins = false

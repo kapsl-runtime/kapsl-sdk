@@ -44,8 +44,8 @@ pub(super) fn highest_priority_index<I: IntoIterator<Item = u8>>(priorities: I) 
 /// continuous-batching pattern.
 #[cfg(feature = "gguf")]
 pub(super) fn run_scheduler(
-    model: Arc<LlamaModel>,
-    backend: Arc<LlamaBackend>,
+    model: &LlamaModel,
+    backend: &LlamaBackend,
     request_rx: std_mpsc::Receiver<GgufRequest>,
     config: GgufServingConfig,
     metrics: Arc<Mutex<EngineMetrics>>,
@@ -95,7 +95,7 @@ pub(super) fn run_scheduler(
         pool.log_attachment();
     }
 
-    let mut ctx = match model.new_context(&backend, ctx_params) {
+    let mut ctx = match model.new_context(backend, ctx_params) {
         Ok(c) => c,
         Err(e) => {
             log::error!("[gguf] Failed to create shared context: {e}");
@@ -118,8 +118,8 @@ pub(super) fn run_scheduler(
         total_ctx.saturating_mul(config.kv_bytes_per_cell) / (1024 * 1024),
         config.kv_bytes_per_cell
     );
-    let end_tokens = GgufEndTokens::from_model(&model);
-    let mut samplers = GgufBackendSamplers::new(&model, config.max_concurrent, end_tokens.clone());
+    let end_tokens = GgufEndTokens::from_model(model);
+    let mut samplers = GgufBackendSamplers::new(model, config.max_concurrent, end_tokens.clone());
     // Pre-install a sampler for every seq slot up front so the installed-sampler
     // set (and thus the compute-graph topology) is stable from the first decode.
     // `set_sampler` flips `sched_need_reserve`, forcing a worst-case
@@ -521,7 +521,7 @@ pub(super) fn run_scheduler(
             });
 
             let first_piece = if emits_first_piece || copy_emits_first_piece {
-                match token_piece_bytes(&model, first_tok) {
+                match token_piece_bytes(model, first_tok) {
                     Ok(piece) => Some(piece),
                     Err(e) => {
                         release_sequence_slot(&mut ctx, &mut available_ids, pref.seq_id);
@@ -694,7 +694,7 @@ pub(super) fn run_scheduler(
                 if eos_and_ready {
                     to_retire.push(i);
                 } else {
-                    let piece = match token_piece_bytes(&model, next_tok) {
+                    let piece = match token_piece_bytes(model, next_tok) {
                         Ok(piece) => piece,
                         Err(e) => {
                             seq.error = Some(e);
@@ -717,7 +717,7 @@ pub(super) fn run_scheduler(
                     to_retire.push(i);
                 }
             } else {
-                let piece = match token_piece_bytes(&model, next_tok) {
+                let piece = match token_piece_bytes(model, next_tok) {
                     Ok(piece) => piece,
                     Err(e) => {
                         seq.error = Some(e);
