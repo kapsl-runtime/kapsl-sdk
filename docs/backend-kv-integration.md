@@ -49,7 +49,7 @@ backend's attention reads and writes Kapsl-owned blocks.
 
 ## The contract
 
-The `kapsl-kv-abi` crate (ABI 1.6) defines:
+The `kapsl-kv-abi` crate (ABI 1.7) defines:
 
 - major/minor version negotiation;
 - tier, ownership, metadata, feature and transport capabilities;
@@ -58,7 +58,8 @@ The `kapsl-kv-abi` crate (ABI 1.6) defines:
 - logical reservation requests and revocable leases;
 - prefix, commit, eviction, restore, touch and release operations;
 - transport-neutral block handles;
-- newline-delimited JSON control envelopes for out-of-process connectors.
+- newline-delimited JSON control envelopes for out-of-process connectors;
+- provisional grants, which reserve a pool before its participant registers.
 
 A host accepts a participant with the same major version and a minor version
 no newer than its own, and answers each request in the version the request
@@ -172,6 +173,35 @@ refuse a mode they do not implement. The crate's
 `tests/fixtures/participant_config_opaque.json` and
 `participant_config_shared_pool.json` are the reference documents; adapters in
 other languages test their parsers against verbatim copies.
+
+## Provisional grants
+
+A runtime charges a backend's KV pool before the backend process starts, so
+the process cannot come up with a pool the device has no room for. The proof
+of that charge is `kapsl_provisioning_grant`, which the participant presents
+when it registers.
+
+A runtime that launches the backend itself reserves the grant in process. A
+launcher outside the runtime, such as a managed backend adapter, asks for it
+over the control endpoint (ABI 1.7):
+
+| Operation | Request | Answer |
+|---|---|---|
+| `reserve_provisional` | `request`: a `KvProvisionalGrantRequest` | `provisional_grant` with `grant.proof` and `grant.selected_candidate_index` |
+| `cancel_provisional` | `participant_base` | `ack` |
+
+The request names the participant base, the backend, the model fingerprint,
+the geometry digest, the adapter profile, the pool, its groups and memory
+domains, and a list of `candidates`: exact sizings in whole blocks of one
+size, from the preferred one down to the hard minimum. The runtime charges the
+first candidate that fits and answers with its index, so the launcher starts
+the backend with exactly that sizing. `maximum_block_count` and `stripe_count`
+describe a pool that resizes live. `ttl_ms` (1 second to 1 hour) is how long
+the grant waits for the registration; `cancel_provisional` gives back what no
+registration consumed, for example when the launch fails.
+
+A host that does not offer the operations answers `unsupported`, and a request
+stamped with a version older than 1.7 is refused as invalid.
 
 ## Backend paths
 

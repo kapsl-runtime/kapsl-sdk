@@ -28,6 +28,8 @@ mod error;
 mod leases;
 #[path = "contract/participant_config.rs"]
 mod participant_config;
+#[path = "contract/provisional.rs"]
+mod provisional;
 #[path = "contract/registration.rs"]
 mod registration;
 #[path = "contract/resize.rs"]
@@ -45,6 +47,7 @@ pub use control::*;
 pub use error::*;
 pub use leases::*;
 pub use participant_config::*;
+pub use provisional::*;
 pub use registration::*;
 pub use resize::*;
 pub use shared_pool::*;

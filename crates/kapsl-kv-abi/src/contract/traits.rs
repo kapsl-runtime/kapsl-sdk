@@ -69,6 +69,23 @@ pub trait KvCoordinator: Send + Sync {
         Err(KvContractError::unsupported("poll_shared_pool_resize"))
     }
 
+    /// Set memory aside for a KV backing before its participant registers
+    /// (ABI 1.7). The participant presents the proof in the answer as its
+    /// registration's `provisioning_grant`. A host that precharges KV some
+    /// other way keeps this default.
+    fn reserve_provisional(
+        &self,
+        _request: &KvProvisionalGrantRequest,
+    ) -> Result<KvProvisionalGrant, KvContractError> {
+        Err(KvContractError::unsupported("reserve_provisional"))
+    }
+
+    /// Give back the provisional grants under `participant_base` that no
+    /// registration has consumed (ABI 1.7).
+    fn cancel_provisional(&self, _participant_base: &str) -> Result<(), KvContractError> {
+        Err(KvContractError::unsupported("cancel_provisional"))
+    }
+
     fn ack_resize(
         &self,
         _participant_id: &str,
