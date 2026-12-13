@@ -19,8 +19,10 @@ request in the version it carried, so 1.5 participants are unaffected. See
 ABI 1.7 adds provisional grants on the control protocol: a launcher outside
 the runtime asks it to charge a KV pool before the backend process starts
 (`reserve_provisional`, `cancel_provisional`), and the participant registers
-with the proof it gets back. `KvCoordinator` implementations that do not
-offer them keep the default, which answers `unsupported`.
+with the proof it gets back. `live_resize_alignment` tells the launcher what
+the sizes of an elastic pool must be a multiple of. `KvCoordinator`
+implementations that do not offer them keep the default, which answers
+`unsupported`.
 
 ## Native shared KV v1
 

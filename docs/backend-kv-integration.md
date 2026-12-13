@@ -189,6 +189,7 @@ over the control endpoint (ABI 1.7):
 |---|---|---|
 | `reserve_provisional` | `request`: a `KvProvisionalGrantRequest` | `provisional_grant` with `grant.proof` and `grant.selected_candidate_index` |
 | `cancel_provisional` | `participant_base` | `ack` |
+| `live_resize_alignment` | `memory_domains`, `bytes_per_block` | `live_resize_alignment` with `block_count` |
 
 The request names the participant base, the backend, the model fingerprint,
 the geometry digest, the adapter profile, the pool, its groups and memory
@@ -196,7 +197,10 @@ domains, and a list of `candidates`: exact sizings in whole blocks of one
 size, from the preferred one down to the hard minimum. The runtime charges the
 first candidate that fits and answers with its index, so the launcher starts
 the backend with exactly that sizing. `maximum_block_count` and `stripe_count`
-describe a pool that resizes live. `ttl_ms` (1 second to 1 hour) is how long
+describe a pool that resizes live. The runtime maps such a pool in granules of
+its own, so every block count of an elastic request must be a multiple of the
+`block_count` that `live_resize_alignment` answers for the pool's domains and
+block size. `ttl_ms` (1 second to 1 hour) is how long
 the grant waits for the registration; `cancel_provisional` gives back what no
 registration consumed, for example when the launch fails.
 

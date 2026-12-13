@@ -86,6 +86,17 @@ pub trait KvCoordinator: Send + Sync {
         Err(KvContractError::unsupported("cancel_provisional"))
     }
 
+    /// How many blocks of `bytes_per_block` the sizes of a pool that resizes
+    /// live in `memory_domains` must be a multiple of (ABI 1.7): the host
+    /// maps such a pool in granules of its own.
+    fn live_resize_alignment(
+        &self,
+        _memory_domains: &BTreeSet<KvMemoryDomain>,
+        _bytes_per_block: u64,
+    ) -> Result<u64, KvContractError> {
+        Err(KvContractError::unsupported("live_resize_alignment"))
+    }
+
     fn ack_resize(
         &self,
         _participant_id: &str,

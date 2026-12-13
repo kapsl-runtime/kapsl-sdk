@@ -108,6 +108,18 @@ impl KvCoordinator for GrantCoordinator {
         }
     }
 
+    fn live_resize_alignment(
+        &self,
+        _memory_domains: &BTreeSet<KvMemoryDomain>,
+        bytes_per_block: u64,
+    ) -> Result<u64, KvContractError> {
+        match self.selected {
+            // A 2 MiB granule, as CUDA VMM maps.
+            Some(_) => Ok((2 << 20) / bytes_per_block),
+            None => Err(KvContractError::unsupported("live_resize_alignment")),
+        }
+    }
+
     fn cancel_provisional(&self, participant_base: &str) -> Result<(), KvContractError> {
         if self.selected.is_none() {
             return Err(KvContractError::unsupported("cancel_provisional"));
@@ -302,6 +314,51 @@ fn a_host_answers_with_the_candidate_it_charged() {
 }
 
 #[test]
+fn a_launcher_learns_the_alignment_of_an_elastic_pool() {
+    let host = GrantCoordinator::selecting(Some(0));
+    let alignment = |memory_domains: BTreeSet<KvMemoryDomain>, bytes_per_block: u64| {
+        dispatch(
+            &host,
+            KAPSL_KV_ABI_VERSION,
+            KvControlRequest::LiveResizeAlignment {
+                memory_domains,
+                bytes_per_block,
+            },
+        )
+        .response
+    };
+    let cuda: BTreeSet<KvMemoryDomain> = cuda_domains().into_iter().collect();
+
+    assert_eq!(
+        alignment(cuda.clone(), 4096),
+        KvControlResponse::LiveResizeAlignment { block_count: 512 }
+    );
+    let answer = serde_json::to_value(alignment(cuda.clone(), 4096)).expect("serialize");
+    assert_eq!(answer["result"], "live_resize_alignment");
+    assert_eq!(answer["block_count"], 512);
+
+    let request = serde_json::to_value(KvControlRequest::LiveResizeAlignment {
+        memory_domains: cuda.clone(),
+        bytes_per_block: 4096,
+    })
+    .expect("serialize");
+    assert_eq!(request["operation"], "live_resize_alignment");
+    assert_eq!(request["bytes_per_block"], 4096);
+
+    for response in [alignment(BTreeSet::new(), 4096), alignment(cuda.clone(), 0)] {
+        let message = invalid_request(response);
+        assert!(message.contains("live resize alignment"), "{message}");
+    }
+    // A block larger than the granule would round to no blocks at all.
+    assert!(matches!(
+        alignment(cuda, 4 << 20),
+        KvControlResponse::Error {
+            error: KvContractError::Internal { .. }
+        }
+    ));
+}
+
+#[test]
 fn requests_are_checked_before_they_reach_the_host() {
     let host = GrantCoordinator::selecting(Some(0));
     let mut empty = request();
@@ -343,6 +400,13 @@ fn a_host_without_provisional_grants_says_so() {
                 participant_base: "kapsl-echo-7-0".to_string(),
             },
             "cancel_provisional",
+        ),
+        (
+            KvControlRequest::LiveResizeAlignment {
+                memory_domains: cuda_domains().into_iter().collect(),
+                bytes_per_block: 4096,
+            },
+            "live_resize_alignment",
         ),
     ] {
         assert_eq!(
