@@ -3,7 +3,7 @@
 use super::*;
 
 /// Version implemented by this crate.
-pub const KAPSL_KV_ABI_VERSION: KvAbiVersion = KvAbiVersion::new(1, 6);
+pub const KAPSL_KV_ABI_VERSION: KvAbiVersion = KvAbiVersion::new(1, 7);
 
 /// First version in which a participant may advertise
 /// [`KvFeature::StripedElasticPool`].
