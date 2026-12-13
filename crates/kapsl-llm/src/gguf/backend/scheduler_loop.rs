@@ -10,16 +10,14 @@ use crate::gguf_backend::{
     record_gguf_token_metrics, release_sequence_slot, restore_ssm_state,
     sequence_needs_kv_after_first, snapshot_ssm_session_state, token_piece_bytes,
     update_gguf_metrics, ActiveSeq, ComputeMemorySlot, ContextMemory, GgufBackendSamplers,
-    GgufEmitResult, GgufEndTokens, GgufRequest, GgufServingConfig, GgufTimingGuard, PendingPrefill,
-    SsmStateCache, GGUF_THREADS_ENV, GGUF_TIMING_BATCH_BUILD_CALLS, GGUF_TIMING_BATCH_BUILD_US,
-    GGUF_TIMING_DECODE_CALLS, GGUF_TIMING_DECODE_US,
+    GgufEmitResult, GgufEndTokens, GgufRequest, GgufServingConfig, GgufTimingGuard, GgufWeights,
+    PendingPrefill, SsmStateCache, GGUF_THREADS_ENV, GGUF_TIMING_BATCH_BUILD_CALLS,
+    GGUF_TIMING_BATCH_BUILD_US, GGUF_TIMING_DECODE_CALLS, GGUF_TIMING_DECODE_US,
 };
 use crate::gguf_sequence_admission::RequestGuard;
 use kapsl_engine_api::{EngineError, EngineMetrics};
 use llama_cpp_2::context::params::LlamaContextParams;
-use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::token::LlamaToken;
 use llama_cpp_sys_2::LLAMA_FLASH_ATTN_TYPE_AUTO;
 use std::collections::VecDeque;
@@ -44,8 +42,7 @@ pub(super) fn highest_priority_index<I: IntoIterator<Item = u8>>(priorities: I) 
 /// continuous-batching pattern.
 #[cfg(feature = "gguf")]
 pub(super) fn run_scheduler(
-    model: Arc<LlamaModel>,
-    backend: Arc<LlamaBackend>,
+    weights: &GgufWeights,
     request_rx: std_mpsc::Receiver<GgufRequest>,
     config: GgufServingConfig,
     metrics: Arc<Mutex<EngineMetrics>>,
@@ -54,6 +51,7 @@ pub(super) fn run_scheduler(
     #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
     mut shared_kv_pool: Option<GgufActiveKvPool>,
 ) {
+    let model = &weights.model;
     #[allow(unused_mut)]
     let mut config = config;
     #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
@@ -95,7 +93,7 @@ pub(super) fn run_scheduler(
         pool.log_attachment();
     }
 
-    let mut ctx = match model.new_context(&backend, ctx_params) {
+    let mut ctx = match model.new_context(&weights.backend, ctx_params) {
         Ok(c) => c,
         Err(e) => {
             log::error!("[gguf] Failed to create shared context: {e}");
@@ -118,8 +116,8 @@ pub(super) fn run_scheduler(
         total_ctx.saturating_mul(config.kv_bytes_per_cell) / (1024 * 1024),
         config.kv_bytes_per_cell
     );
-    let end_tokens = GgufEndTokens::from_model(&model);
-    let mut samplers = GgufBackendSamplers::new(&model, config.max_concurrent, end_tokens.clone());
+    let end_tokens = GgufEndTokens::from_model(model);
+    let mut samplers = GgufBackendSamplers::new(model, config.max_concurrent, end_tokens.clone());
     // Pre-install a sampler for every seq slot up front so the installed-sampler
     // set (and thus the compute-graph topology) is stable from the first decode.
     // `set_sampler` flips `sched_need_reserve`, forcing a worst-case
@@ -521,7 +519,7 @@ pub(super) fn run_scheduler(
             });
 
             let first_piece = if emits_first_piece || copy_emits_first_piece {
-                match token_piece_bytes(&model, first_tok) {
+                match token_piece_bytes(model, first_tok) {
                     Ok(piece) => Some(piece),
                     Err(e) => {
                         release_sequence_slot(&mut ctx, &mut available_ids, pref.seq_id);
@@ -694,7 +692,7 @@ pub(super) fn run_scheduler(
                 if eos_and_ready {
                     to_retire.push(i);
                 } else {
-                    let piece = match token_piece_bytes(&model, next_tok) {
+                    let piece = match token_piece_bytes(model, next_tok) {
                         Ok(piece) => piece,
                         Err(e) => {
                             seq.error = Some(e);
@@ -717,7 +715,7 @@ pub(super) fn run_scheduler(
                     to_retire.push(i);
                 }
             } else {
-                let piece = match token_piece_bytes(&model, next_tok) {
+                let piece = match token_piece_bytes(model, next_tok) {
                     Ok(piece) => piece,
                     Err(e) => {
                         seq.error = Some(e);

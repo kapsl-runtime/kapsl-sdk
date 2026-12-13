@@ -80,7 +80,7 @@ fn gguf_cuda_device_plan(
 }
 
 #[cfg(feature = "gguf")]
-pub(super) fn gguf_model_params(device_id: usize) -> Result<LlamaModelParams, EngineError> {
+pub(super) fn base_gguf_model_params() -> LlamaModelParams {
     let mut params = LlamaModelParams::default();
     params = match std::env::var(GGUF_N_GPU_LAYERS_ENV)
         .ok()
@@ -89,14 +89,19 @@ pub(super) fn gguf_model_params(device_id: usize) -> Result<LlamaModelParams, En
         Some(n_gpu_layers) => params.with_n_gpu_layers(n_gpu_layers),
         None => params,
     };
+    params
+}
+
+pub(super) fn gguf_model_params(device_id: usize) -> Result<LlamaModelParams, EngineError> {
+    let params = base_gguf_model_params();
     #[cfg(feature = "gguf-cuda")]
-    {
+    let params = {
         let plan = gguf_cuda_device_plan(device_id)?;
-        params = params
+        params
             .with_devices(&[plan.llama_device])
             .map_err(|error| EngineError::backend(format!("select llama.cpp device: {error}")))?
-            .with_main_gpu(plan.main_gpu);
-    }
+            .with_main_gpu(plan.main_gpu)
+    };
     #[cfg(not(feature = "gguf-cuda"))]
     let _ = device_id;
     Ok(params)
