@@ -533,14 +533,14 @@ impl KvCoordinator for HeartbeatCoordinator {
 #[test]
 fn hosts_answer_1_5_participants_in_1_5() {
     let v1_5 = KvAbiVersion::new(1, 5);
-    let v1_7 = KvAbiVersion::new(1, 7);
-    assert_eq!(KAPSL_KV_ABI_VERSION, KvAbiVersion::new(1, 6));
+    let v1_8 = KvAbiVersion::new(1, 8);
+    assert_eq!(KAPSL_KV_ABI_VERSION, KvAbiVersion::new(1, 7));
     assert_eq!(KAPSL_KV_ABI_VERSION.negotiate(v1_5), Some(v1_5));
     assert_eq!(
         KAPSL_KV_ABI_VERSION.negotiate(KAPSL_KV_ABI_VERSION),
         Some(KAPSL_KV_ABI_VERSION)
     );
-    assert_eq!(KAPSL_KV_ABI_VERSION.negotiate(v1_7), None);
+    assert_eq!(KAPSL_KV_ABI_VERSION.negotiate(v1_8), None);
     assert_eq!(
         KAPSL_KV_ABI_VERSION.negotiate(KvAbiVersion::new(2, 0)),
         None
@@ -606,14 +606,14 @@ fn hosts_answer_1_5_participants_in_1_5() {
         }
     ));
 
-    let newer = dispatch(v1_7, heartbeat());
+    let newer = dispatch(v1_8, heartbeat());
     assert_eq!(newer.abi_version, KAPSL_KV_ABI_VERSION);
     assert_eq!(
         newer.response,
         KvControlResponse::Error {
             error: KvContractError::VersionMismatch {
                 host: KAPSL_KV_ABI_VERSION,
-                participant: v1_7,
+                participant: v1_8,
             }
         }
     );
