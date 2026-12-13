@@ -2,7 +2,7 @@
 //! total.
 
 use crate::gpu_arena::{
-    AlignedRangeAllocator, GpuAllocation, PoolAllocationClass, PoolBackend, PoolOwner, PoolPolicy,
+    AlignedRangeAllocator, GpuAllocation, PoolAllocationClass, PoolOwner, PoolPolicy,
 };
 use std::collections::HashSet;
 
@@ -48,13 +48,10 @@ pub struct GpuDevicePoolSnapshot {
     pub owners: Vec<PoolOwnerSnapshot>,
 }
 
+/// Owners are listed by the name of their backend, then by model, replica
+/// and class.
 #[cfg(feature = "cuda")]
-fn pool_owner_sort_key(owner: PoolOwner) -> (u8, Option<u32>, Option<u32>, u8) {
-    let backend = match owner.backend() {
-        PoolBackend::Onnx => 0,
-        PoolBackend::Gguf => 1,
-        PoolBackend::Native => 2,
-    };
+fn pool_owner_sort_key(owner: PoolOwner) -> (&'static str, Option<u32>, Option<u32>, u8) {
     let class = match owner.class() {
         PoolAllocationClass::PersistentWeights => 0,
         PoolAllocationClass::KvCache => 1,
@@ -63,7 +60,12 @@ fn pool_owner_sort_key(owner: PoolOwner) -> (u8, Option<u32>, Option<u32>, u8) {
         PoolAllocationClass::RequestTransient => 4,
         PoolAllocationClass::ExternallyOwned => 5,
     };
-    (backend, owner.model_id(), owner.replica_id(), class)
+    (
+        owner.backend().name(),
+        owner.model_id(),
+        owner.replica_id(),
+        class,
+    )
 }
 
 #[cfg(feature = "cuda")]
@@ -95,7 +97,7 @@ pub(super) fn build_device_pool_snapshot(
     );
     owners.extend(allocator.live.values().map(GpuAllocation::owner));
     let mut owners: Vec<_> = owners.into_iter().collect();
-    owners.sort_unstable_by_key(|owner| pool_owner_sort_key(*owner));
+    owners.sort_by_cached_key(|owner| pool_owner_sort_key(*owner));
     let owners = owners
         .into_iter()
         .map(|owner| {

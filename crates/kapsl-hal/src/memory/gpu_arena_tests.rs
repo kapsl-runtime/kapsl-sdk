@@ -11,7 +11,7 @@ use half::f16;
 
 #[test]
 fn aligned_ranges_support_arbitrary_alignment_and_coalesce() {
-    let owner = PoolOwner::onnx(1, 0, PoolAllocationClass::TransientWorkspace);
+    let owner = PoolOwner::of("onnx", 1, 0, PoolAllocationClass::TransientWorkspace);
     let mut allocator = AlignedRangeAllocator::new(1024);
     let first = allocator.alloc(1, owner, 100, 256).unwrap();
     let second = allocator.alloc(1, owner, 100, 300).unwrap();
@@ -29,11 +29,11 @@ fn aligned_ranges_support_arbitrary_alignment_and_coalesce() {
 
 #[test]
 fn range_free_verifies_owner_and_live_extent() {
-    let owner = PoolOwner::gguf(7, 0, PoolAllocationClass::KvCache);
+    let owner = PoolOwner::of("gguf", 7, 0, PoolAllocationClass::KvCache);
     let mut allocator = AlignedRangeAllocator::new(1024);
     let allocation = allocator.alloc(1, owner, 128, 64).unwrap();
     let wrong_owner = GpuAllocation {
-        owner: PoolOwner::onnx(7, 0, PoolAllocationClass::KvCache),
+        owner: PoolOwner::of("onnx", 7, 0, PoolAllocationClass::KvCache),
         ..allocation.clone()
     };
     assert!(matches!(
@@ -49,8 +49,8 @@ fn range_free_verifies_owner_and_live_extent() {
 
 #[test]
 fn quota_policy_protects_other_admitted_owner() {
-    let gguf = PoolOwner::gguf(1, 0, PoolAllocationClass::KvCache);
-    let onnx = PoolOwner::onnx(2, 0, PoolAllocationClass::TransientWorkspace);
+    let gguf = PoolOwner::of("gguf", 1, 0, PoolAllocationClass::KvCache);
+    let onnx = PoolOwner::of("onnx", 2, 0, PoolAllocationClass::TransientWorkspace);
     let mut policy = PoolPolicy::new(120);
     policy.set_quota(gguf, 60, 90).unwrap();
     policy.set_quota(onnx, 30, 60).unwrap();
@@ -67,8 +67,8 @@ fn quota_policy_protects_other_admitted_owner() {
 
 #[test]
 fn quota_policy_allows_borrowing_from_unadmitted_owner() {
-    let gguf = PoolOwner::gguf(1, 0, PoolAllocationClass::KvCache);
-    let onnx = PoolOwner::onnx(2, 0, PoolAllocationClass::TransientWorkspace);
+    let gguf = PoolOwner::of("gguf", 1, 0, PoolAllocationClass::KvCache);
+    let onnx = PoolOwner::of("onnx", 2, 0, PoolAllocationClass::TransientWorkspace);
     let mut policy = PoolPolicy::new(120);
     policy.set_quota(gguf, 60, 120).unwrap();
     policy.set_quota(onnx, 30, 60).unwrap();
@@ -81,10 +81,10 @@ fn quota_policy_allows_borrowing_from_unadmitted_owner() {
 
 #[test]
 fn quota_policy_aggregates_all_classes_for_one_replica() {
-    let weights = PoolOwner::native(4, 2, PoolAllocationClass::PersistentWeights);
-    let kv = PoolOwner::native(4, 2, PoolAllocationClass::KvCache);
-    let workspace = PoolOwner::native(4, 2, PoolAllocationClass::TransientWorkspace);
-    let other = PoolOwner::onnx(9, 0, PoolAllocationClass::PersistentWeights);
+    let weights = PoolOwner::of("native", 4, 2, PoolAllocationClass::PersistentWeights);
+    let kv = PoolOwner::of("native", 4, 2, PoolAllocationClass::KvCache);
+    let workspace = PoolOwner::of("native", 4, 2, PoolAllocationClass::TransientWorkspace);
+    let other = PoolOwner::of("onnx", 9, 0, PoolAllocationClass::PersistentWeights);
     let mut policy = PoolPolicy::new(200);
     policy.set_quota(weights, 80, 140).unwrap();
     policy.set_quota(other, 40, 100).unwrap();
@@ -103,9 +103,12 @@ fn quota_policy_aggregates_all_classes_for_one_replica() {
 
 #[test]
 fn pool_owner_scope_restores_nested_attribution() {
-    let fallback = PoolOwner::unattributed(PoolBackend::Onnx, PoolAllocationClass::ExternallyOwned);
-    let outer = PoolOwner::onnx(1, 2, PoolAllocationClass::PersistentWeights);
-    let inner = PoolOwner::onnx(1, 2, PoolAllocationClass::KvCache);
+    let fallback = PoolOwner::unattributed(
+        PoolBackend::named("onnx"),
+        PoolAllocationClass::ExternallyOwned,
+    );
+    let outer = PoolOwner::of("onnx", 1, 2, PoolAllocationClass::PersistentWeights);
+    let inner = PoolOwner::of("onnx", 1, 2, PoolAllocationClass::KvCache);
 
     assert_eq!(scoped_pool_owner_or(fallback), fallback);
     let outer_scope = PoolOwnerScope::enter(outer);
@@ -121,8 +124,8 @@ fn pool_owner_scope_restores_nested_attribution() {
 
 #[test]
 fn device_pool_snapshot_reports_fragmentation_and_owner_state() {
-    let onnx = PoolOwner::onnx(2, 0, PoolAllocationClass::TransientWorkspace);
-    let gguf = PoolOwner::gguf(7, 0, PoolAllocationClass::KvCache);
+    let onnx = PoolOwner::of("onnx", 2, 0, PoolAllocationClass::TransientWorkspace);
+    let gguf = PoolOwner::of("gguf", 7, 0, PoolAllocationClass::KvCache);
     let mut allocator = AlignedRangeAllocator::new(1_000);
     let first = allocator.alloc(1, onnx, 200, 1).unwrap();
     let middle = allocator.alloc(1, gguf, 200, 1).unwrap();
@@ -147,17 +150,10 @@ fn device_pool_snapshot_reports_fragmentation_and_owner_state() {
     assert_eq!(snapshot.free_range_count, 2);
     assert_eq!(snapshot.largest_free_range_bytes, 400);
     assert!((snapshot.fragmentation_ratio - (1.0 / 3.0)).abs() < f64::EPSILON);
+    // Owners are listed by the name of their backend.
     assert_eq!(
         snapshot.owners,
         vec![
-            PoolOwnerSnapshot {
-                owner: onnx,
-                usage_bytes: 400,
-                guaranteed_bytes: 300,
-                max_bytes: 700,
-                admitted: true,
-                allocatable_bytes: 300,
-            },
             PoolOwnerSnapshot {
                 owner: gguf,
                 usage_bytes: 0,
@@ -166,13 +162,21 @@ fn device_pool_snapshot_reports_fragmentation_and_owner_state() {
                 admitted: true,
                 allocatable_bytes: 400,
             },
+            PoolOwnerSnapshot {
+                owner: onnx,
+                usage_bytes: 400,
+                guaranteed_bytes: 300,
+                max_bytes: 700,
+                admitted: true,
+                allocatable_bytes: 300,
+            },
         ]
     );
 }
 
 #[test]
 fn device_pool_snapshot_defines_full_pool_fragmentation_as_zero() {
-    let owner = PoolOwner::native(11, 0, PoolAllocationClass::KvCache);
+    let owner = PoolOwner::of("native", 11, 0, PoolAllocationClass::KvCache);
     let mut allocator = AlignedRangeAllocator::new(64);
     let allocation = allocator.alloc(1, owner, 64, 1).unwrap();
     let mut policy = PoolPolicy::new(64);
@@ -192,7 +196,7 @@ fn device_pool_snapshot_defines_full_pool_fragmentation_as_zero() {
 
 #[test]
 fn device_pool_snapshot_omits_inactive_quota_only_owner() {
-    let owner = PoolOwner::gguf(23, 0, PoolAllocationClass::KvCache);
+    let owner = PoolOwner::of("gguf", 23, 0, PoolAllocationClass::KvCache);
     let allocator = AlignedRangeAllocator::new(256);
     let mut policy = PoolPolicy::new(256);
     policy.set_quota(owner, 64, 128).unwrap();
@@ -356,8 +360,8 @@ fn recycled_block_is_zeroed_before_new_owner_can_read_it() {
         .default_stream();
     let block_bytes = 2 * 2 * 4 * 8 * std::mem::size_of::<f16>();
     let device_pool = Arc::new(GpuDevicePool::new(device, block_bytes).unwrap());
-    let first_owner = PoolOwner::native(1, 0, PoolAllocationClass::KvCache);
-    let second_owner = PoolOwner::native(2, 0, PoolAllocationClass::KvCache);
+    let first_owner = PoolOwner::of("native", 1, 0, PoolAllocationClass::KvCache);
+    let second_owner = PoolOwner::of("native", 2, 0, PoolAllocationClass::KvCache);
     let first =
         GpuKvPoolView::from_device_pool(Arc::clone(&device_pool), first_owner, 1, 4, 2, 8).unwrap();
     let second = GpuKvPoolView::from_device_pool(device_pool, second_owner, 1, 4, 2, 8).unwrap();

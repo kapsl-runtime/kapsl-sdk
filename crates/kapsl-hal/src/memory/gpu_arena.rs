@@ -52,6 +52,7 @@ mod range_allocator;
 mod snapshot;
 #[cfg(feature = "cuda")]
 pub use arena::*;
+pub use crate::pool_backend::PoolBackend;
 #[cfg(feature = "cuda")]
 pub use block_table::*;
 #[cfg(feature = "cuda")]

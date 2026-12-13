@@ -1,11 +1,17 @@
 //! `GpuKvPoolView`: the paged KV cache of one model geometry over the
 //! runtime-owned device pool.
 
-use crate::gpu_arena::{ArenaError, GpuAllocation, GpuDevicePool, PoolAllocationClass, PoolOwner};
+use crate::gpu_arena::{
+    ArenaError, GpuAllocation, GpuDevicePool, PoolAllocationClass, PoolBackend, PoolOwner,
+};
 use cudarc::driver::{CudaStream, CudaView, CudaViewMut};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// The backend label of the pool that [`GpuKvPoolView::new`] creates for one
+/// view alone.
+pub const STANDALONE_POOL_BACKEND: &str = "standalone";
 
 // ─── GPU KV pool view ────────────────────────────────────────────────────────
 //
@@ -76,7 +82,13 @@ impl GpuKvPoolView {
         let device_pool = Arc::new(GpuDevicePool::new(device, bytes)?);
         Self::from_device_pool(
             device_pool,
-            PoolOwner::native(0, 0, PoolAllocationClass::KvCache),
+            // The pool is this view's alone, so no backend is named for it.
+            PoolOwner::new(
+                PoolBackend::named(STANDALONE_POOL_BACKEND),
+                0,
+                0,
+                PoolAllocationClass::KvCache,
+            ),
             num_blocks,
             block_size,
             num_kv_heads,
