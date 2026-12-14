@@ -97,7 +97,7 @@ pub(super) fn build_device_pool_snapshot(
     );
     owners.extend(allocator.live.values().map(GpuAllocation::owner));
     let mut owners: Vec<_> = owners.into_iter().collect();
-    owners.sort_by_cached_key(|owner| pool_owner_sort_key(*owner));
+    owners.sort_unstable_by_key(|owner| pool_owner_sort_key(*owner));
     let owners = owners
         .into_iter()
         .map(|owner| {

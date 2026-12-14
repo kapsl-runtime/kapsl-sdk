@@ -38,11 +38,9 @@ pub const USE_ENV_ALLOCATORS_KEY: &str = "session.use_env_allocators";
 /// The name of the label ONNX Runtime's allocations carry in the device pool.
 pub const POOL_BACKEND: &str = "onnx";
 
-/// The label called [`POOL_BACKEND`]. Allocator callbacks run often, so it is
-/// looked up once.
-pub fn pool_backend() -> PoolBackend {
-    static LABEL: OnceLock<PoolBackend> = OnceLock::new();
-    *LABEL.get_or_init(|| PoolBackend::named(POOL_BACKEND))
+/// The label called [`POOL_BACKEND`].
+pub const fn pool_backend() -> PoolBackend {
+    PoolBackend::from_static(POOL_BACKEND)
 }
 
 /// CUDA device pointers handed to ORT must be at least 256-byte aligned.

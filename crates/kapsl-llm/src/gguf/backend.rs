@@ -335,7 +335,7 @@ impl GgufBackend {
         backend.device_pool = Some((
             device_pool,
             PoolOwner::new(
-                PoolBackend::named(GGUF_POOL_BACKEND),
+                PoolBackend::from_static(GGUF_POOL_BACKEND),
                 model_id,
                 replica_id,
                 PoolAllocationClass::KvCache,

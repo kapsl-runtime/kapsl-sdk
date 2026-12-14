@@ -84,7 +84,7 @@ impl GpuKvPoolView {
             device_pool,
             // The pool is this view's alone, so no backend is named for it.
             PoolOwner::new(
-                PoolBackend::named(STANDALONE_POOL_BACKEND),
+                PoolBackend::from_static(STANDALONE_POOL_BACKEND),
                 0,
                 0,
                 PoolAllocationClass::KvCache,

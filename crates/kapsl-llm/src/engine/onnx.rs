@@ -355,7 +355,7 @@ impl LLMEngine {
                 DeviceAllocationClass::RequestTransient => PoolAllocationClass::RequestTransient,
                 DeviceAllocationClass::Other => PoolAllocationClass::ExternallyOwned,
             };
-            let backend = PoolBackend::named(ONNX_POOL_BACKEND);
+            let backend = PoolBackend::from_static(ONNX_POOL_BACKEND);
             let owner = self.memory_owner.map_or_else(
                 || PoolOwner::unattributed(backend, class),
                 |(model_id, replica_id)| PoolOwner::new(backend, model_id, replica_id, class),

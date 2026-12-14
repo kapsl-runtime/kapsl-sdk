@@ -3,11 +3,13 @@
 //! The device pool itself needs the `cuda` feature and exports the label as
 //! `gpu_arena::PoolBackend`.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
 
-/// The names of the labels handed out so far. A label is its index here.
-static NAMES: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+/// The names [`PoolBackend::named`] was asked for, each kept once for the life
+/// of the process.
+static KEPT_NAMES: RwLock<Option<HashSet<&'static str>>> = RwLock::new(None);
 
 /// The backend a device-pool allocation is made for.
 ///
@@ -15,47 +17,48 @@ static NAMES: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
 /// are equal when their names are, and reports show the name. Kapsl uses the
 /// id of the backend pack that serves the model.
 ///
-/// A label is a small `Copy` handle to a name that is kept for the life of
-/// the process. Use it for a small set of names, such as backend ids, and
-/// not for arbitrary strings. [`Self::named`] takes a lock, so keep the label
-/// where allocations are made often.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PoolBackend(u32);
+/// A label is a `Copy` handle to its name. A name that is known when the
+/// program is built makes a label with [`Self::from_static`], also in a
+/// `const`. A name read at run time, such as an id from a manifest, makes one
+/// with [`Self::named`], which keeps the name for the life of the process:
+/// use it for a small set of names, not for arbitrary strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PoolBackend(&'static str);
 
 impl PoolBackend {
-    /// The label called `name`. The same name always gives the same label.
+    /// The label called `name`.
+    pub const fn from_static(name: &'static str) -> Self {
+        Self(name)
+    }
+
+    /// The label called `name`, for a name read at run time. The same name
+    /// always gives an equal label, and is kept only once.
     pub fn named(name: &str) -> Self {
-        let find = |names: &[&'static str]| names.iter().position(|known| *known == name);
-        let known = find(&NAMES.read().unwrap_or_else(PoisonError::into_inner));
-        let index = known.unwrap_or_else(|| {
-            let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-            // Another thread may have added the name between the two locks.
-            find(&names).unwrap_or_else(|| {
-                names.push(Box::leak(name.to_owned().into_boxed_str()));
-                names.len() - 1
-            })
-        });
-        Self(u32::try_from(index).expect("fewer than 2^32 pool backend labels"))
+        let kept = |names: &Option<HashSet<&'static str>>| {
+            names.as_ref().and_then(|names| names.get(name).copied())
+        };
+        if let Some(name) = kept(&KEPT_NAMES.read().unwrap_or_else(PoisonError::into_inner)) {
+            return Self(name);
+        }
+        let mut names = KEPT_NAMES.write().unwrap_or_else(PoisonError::into_inner);
+        // Another thread may have kept the name between the two locks.
+        if let Some(name) = kept(&names) {
+            return Self(name);
+        }
+        let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        names.get_or_insert_with(HashSet::new).insert(name);
+        Self(name)
     }
 
-    /// The name the label was made with.
-    pub fn name(self) -> &'static str {
-        NAMES.read().unwrap_or_else(PoisonError::into_inner)[self.0 as usize]
-    }
-}
-
-impl fmt::Debug for PoolBackend {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("PoolBackend")
-            .field(&self.name())
-            .finish()
+    /// The name of the label.
+    pub const fn name(self) -> &'static str {
+        self.0
     }
 }
 
 impl fmt::Display for PoolBackend {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.name())
+        formatter.write_str(self.0)
     }
 }
 
@@ -64,14 +67,28 @@ mod tests {
     use super::PoolBackend;
     use std::collections::HashSet;
 
+    /// A label can be a constant.
+    const FIXED: PoolBackend = PoolBackend::from_static("label-test.fixed");
+
     #[test]
-    fn a_name_always_gives_the_same_label() {
+    fn labels_are_equal_when_their_names_are() {
         let first = PoolBackend::named("label-test.same");
         assert_eq!(first, PoolBackend::named("label-test.same"));
         assert_eq!(first.name(), "label-test.same");
-        // The name is kept as it is written.
+        // However the label was made.
+        assert_eq!(first, PoolBackend::from_static("label-test.same"));
+        assert_eq!(FIXED, PoolBackend::named("label-test.fixed"));
+        // The name is taken as it is written.
         assert_ne!(first, PoolBackend::named("label-test.Same"));
         assert_ne!(first, PoolBackend::named("label-test.same "));
+    }
+
+    #[test]
+    fn a_name_read_at_run_time_is_kept_once() {
+        let name = String::from("label-test.kept");
+        let first = PoolBackend::named(&name);
+        let second = PoolBackend::named(&name);
+        assert!(std::ptr::eq(first.name(), second.name()));
     }
 
     #[test]
@@ -79,8 +96,8 @@ mod tests {
         let names = ["label-test.a", "label-test.b", "label-test.c"];
         let labels: HashSet<PoolBackend> = names
             .iter()
-            .chain(&names)
             .map(|name| PoolBackend::named(name))
+            .chain(names.map(PoolBackend::from_static))
             .collect();
         assert_eq!(labels.len(), names.len());
         let mut found: Vec<&str> = labels.iter().map(|label| label.name()).collect();
@@ -96,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn threads_that_ask_for_one_name_get_one_label() {
+    fn threads_that_ask_for_one_name_get_equal_labels() {
         let labels: Vec<PoolBackend> = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..8)
                 .map(|_| scope.spawn(|| PoolBackend::named("label-test.raced")))
@@ -107,6 +124,8 @@ mod tests {
                 .collect()
         });
         assert!(labels.iter().all(|label| *label == labels[0]));
-        assert_eq!(labels[0].name(), "label-test.raced");
+        assert!(labels
+            .iter()
+            .all(|label| std::ptr::eq(label.name(), labels[0].name())));
     }
 }
