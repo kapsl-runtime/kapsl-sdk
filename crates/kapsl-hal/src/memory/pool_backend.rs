@@ -22,7 +22,7 @@ static KEPT_NAMES: RwLock<Option<HashSet<&'static str>>> = RwLock::new(None);
 /// `const`. A name read at run time, such as an id from a manifest, makes one
 /// with [`Self::named`], which keeps the name for the life of the process:
 /// use it for a small set of names, not for arbitrary strings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PoolBackend(&'static str);
 
 impl PoolBackend {
@@ -53,6 +53,14 @@ impl PoolBackend {
     /// The name of the label.
     pub const fn name(self) -> &'static str {
         self.0
+    }
+}
+
+/// A label shows itself as its name in quotes, so that an owner in a message
+/// reads `backend: "gguf"`.
+impl fmt::Debug for PoolBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, formatter)
     }
 }
 
@@ -109,7 +117,7 @@ mod tests {
     fn a_label_shows_its_name() {
         let label = PoolBackend::named("label-test.shown");
         assert_eq!(label.to_string(), "label-test.shown");
-        assert_eq!(format!("{label:?}"), "PoolBackend(\"label-test.shown\")");
+        assert_eq!(format!("{label:?}"), "\"label-test.shown\"");
     }
 
     #[test]
