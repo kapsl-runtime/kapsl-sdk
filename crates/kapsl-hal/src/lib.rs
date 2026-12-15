@@ -34,6 +34,10 @@ pub mod mock_comm;
 #[cfg(feature = "nccl")]
 #[path = "communication/nccl.rs"]
 pub mod nccl_comm;
+// Not behind the `cuda` feature: a label is plain data, and its tests run
+// in every build.
+#[path = "memory/pool_backend.rs"]
+pub mod pool_backend;
 #[cfg(feature = "cuda")]
 #[path = "memory/prefix_cache.rs"]
 pub mod prefix_cache;
