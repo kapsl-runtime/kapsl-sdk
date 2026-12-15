@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::{AcceleratorProfile, BackendIndex, ExecutionMode, Installer, PackManifest};
-use crate::{RUNTIME_ABI, SCHEMA_VERSION};
+use crate::{BACKEND_DEVICE_ALLOCATION, RUNTIME_ABI, SCHEMA_VERSION};
 
 /// One broken rule.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -222,10 +222,24 @@ pub(crate) fn pack(pack: &PackManifest, prefix: &str, list: &mut Vec<ValidationE
                 "capabilities.openai_wire",
                 "only a managed pack may accept OpenAI API requests unchanged",
             );
+            // A native accelerator pack's device memory comes from the
+            // host's governed allocator, or the pack allocates it itself
+            // and says so. Either way it reports every allocation.
+            let owns_device_memory =
+                behavior.device_allocation.as_deref() == Some(BACKEND_DEVICE_ALLOCATION);
             errors.check(
-                pack.accelerator_profile == AcceleratorProfile::Cpu || governed,
+                pack.accelerator_profile == AcceleratorProfile::Cpu
+                    || governed
+                    || owns_device_memory,
                 "capabilities.governed_device_allocator",
-                "a native accelerator pack must use the governed device allocator",
+                "a native accelerator pack must use the governed device allocator, or \
+                 declare memory_behavior.device_allocation \"backend\"",
+            );
+            errors.check(
+                !(governed && owns_device_memory),
+                "memory_behavior.device_allocation",
+                "a pack that uses the governed device allocator does not allocate its \
+                 device memory itself",
             );
         }
         ExecutionMode::Managed => {

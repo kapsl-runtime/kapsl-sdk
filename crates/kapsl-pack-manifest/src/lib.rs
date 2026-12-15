@@ -35,6 +35,10 @@ pub use validation::ValidationError;
 pub const SCHEMA_VERSION: u32 = 1;
 /// The only `runtime_abi` contract v1 defines.
 pub const RUNTIME_ABI: u32 = 1;
+/// `memory_behavior.device_allocation` of a pack that allocates its device
+/// memory itself and reports it, instead of taking it from the host's
+/// governed device allocator.
+pub const BACKEND_DEVICE_ALLOCATION: &str = "backend";
 
 /// The transport a pack speaks.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -170,7 +174,8 @@ pub struct MemoryBehavior {
     /// Required when the pack uses a scoped device allocator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allocation_scope: Option<String>,
-    /// Required for native packs.
+    /// Required for native packs. A native accelerator pack without the
+    /// governed device allocator declares [`BACKEND_DEVICE_ALLOCATION`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_allocation: Option<String>,
     /// Must be true.

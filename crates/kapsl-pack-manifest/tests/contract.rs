@@ -294,6 +294,36 @@ fn native_accelerator_pack_is_governed() {
 }
 
 #[test]
+fn native_accelerator_pack_may_own_its_device_memory() {
+    let mut pack = example("native-pack.json");
+    set(
+        &mut pack,
+        "/capabilities/governed_device_allocator",
+        json!(false),
+    );
+    set(
+        &mut pack,
+        "/memory_behavior/synchronize_before_free",
+        json!(false),
+    );
+    set(
+        &mut pack,
+        "/memory_behavior/device_allocation",
+        json!("backend"),
+    );
+    assert_eq!(check_pack(pack), Vec::<String>::new());
+}
+
+#[test]
+fn governed_pack_does_not_own_its_device_memory() {
+    assert_rejected(
+        "native-pack.json",
+        |p| set(p, "/memory_behavior/device_allocation", json!("backend")),
+        "does not allocate its device memory itself",
+    );
+}
+
+#[test]
 fn entrypoint_and_licenses_are_signed() {
     assert_rejected(
         "native-pack.json",
