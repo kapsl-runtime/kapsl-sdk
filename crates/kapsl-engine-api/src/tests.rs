@@ -388,3 +388,30 @@ fn legacy_serialized_allocation_defaults_to_backend_managed() {
     assert_eq!(allocation.source, MemoryAllocationSource::BackendManaged);
     assert_eq!(allocation.class, MemoryAllocationClass::BlockTable);
 }
+
+#[test]
+fn the_session_pool_figures_read_and_write_the_wire_fields() {
+    use crate::SessionPoolMetrics;
+
+    let mut metrics = EngineMetrics::default();
+    assert_eq!(metrics.session_pool(), SessionPoolMetrics::default());
+
+    let pool = SessionPoolMetrics {
+        total: 4,
+        idle: 1,
+        waits_total: 7,
+        wait_seconds_total: 0.25,
+    };
+    metrics.set_session_pool(pool);
+    assert_eq!(metrics.session_pool(), pool);
+
+    // The JSON keys are the ones backend packs already report.
+    let wire = serde_json::to_value(&metrics).unwrap();
+    assert_eq!(wire["onnx_session_pool_total"], 4);
+    assert_eq!(wire["onnx_session_pool_idle"], 1);
+    assert_eq!(wire["onnx_session_pool_waits_total"], 7);
+    assert_eq!(wire["onnx_session_pool_wait_seconds_total"], 0.25);
+    assert!(wire.get("session_pool").is_none());
+    let read: EngineMetrics = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.session_pool(), pool);
+}

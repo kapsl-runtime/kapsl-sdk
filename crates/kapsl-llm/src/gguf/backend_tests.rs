@@ -386,26 +386,12 @@ fn shared_kv_bridge_reports_backend_neutral_cache_groups() {
 
 use super::classify_shared_kv_support;
 
-/// Build (`has_key`, `pos_int`) closures over a fixed set of
-/// architecture-scoped metadata keys → values, mirroring how
-/// `gguf_shared_kv_disable_reason` prefixes lookups with `<arch>.`.
+/// Build the `has_key` closure over a fixed set of architecture-scoped
+/// metadata keys → values, mirroring how `gguf_shared_kv_disable_reason`
+/// prefixes lookups with `<arch>.`.
 fn classify_swa(arch: &str, n_swa: u32, allow_swa: bool, keys: &[(&str, &str)]) -> Option<String> {
-    let keys: Vec<(String, String)> = keys
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    let lookup = |suffix: &str| {
-        keys.iter()
-            .find(|(k, _)| k == suffix)
-            .map(|(_, v)| v.clone())
-    };
-    let has_key = |suffix: &str| lookup(suffix).is_some();
-    let pos_int = |suffix: &str| {
-        lookup(suffix)
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .is_some_and(|n| n > 0)
-    };
-    classify_shared_kv_support(arch, n_swa, allow_swa, has_key, pos_int)
+    let has_key = |suffix: &str| keys.iter().any(|(k, _)| *k == suffix);
+    classify_shared_kv_support(arch, n_swa, allow_swa, has_key)
 }
 
 fn classify(arch: &str, n_swa: u32, keys: &[(&str, &str)]) -> Option<String> {
@@ -424,12 +410,21 @@ fn shared_kv_rejects_unknown_architecture() {
 }
 
 #[test]
-fn shared_kv_rejects_standard_sliding_window_via_metadata() {
-    // Gemma-style: window advertised only through the GGUF key, n_swa not yet
-    // surfaced (defends the metadata heuristic independently of n_swa).
-    let reason = classify("gemma2", 0, &[("attention.sliding_window", "4096")])
+fn shared_kv_rejects_standard_sliding_window() {
+    // Gemma 2: llama.cpp loads the window from the GGUF key (default 4096).
+    let reason = classify("gemma2", 4096, &[("attention.sliding_window", "4096")])
         .expect("SWA model must be rejected");
     assert!(reason.contains("sliding-window"), "reason: {reason}");
+}
+
+#[test]
+fn shared_kv_allows_a_window_key_that_llama_cpp_turned_off() {
+    // Phi-3 / Phi-4 GGUFs carry `phi3.attention.sliding_window`, but
+    // llama.cpp's phi3 loader disables Phi SWA (swa_type = NONE, n_swa = 0)
+    // and runs full attention, which the shared pool serves. Refusing it made
+    // phi-4-mini fail to load on the CUDA pack.
+    assert!(classify("phi3", 0, &[("attention.sliding_window", "262144")]).is_none());
+    assert!(classify_swa("phi3", 0, true, &[("attention.sliding_window", "2048")]).is_none());
 }
 
 #[test]
@@ -493,22 +488,28 @@ fn has_none(_: &str) -> bool {
 
 #[test]
 fn shared_kv_sliding_window_key_value_zero_is_not_swa() {
-    // A present-but-zero window must not be treated as SWA on the metadata
-    // path (n_swa is the source of truth and is 0 here).
+    // A present-but-zero window is not SWA (n_swa is the source of truth and
+    // is 0 here).
     assert!(classify("qwen2", 0, &[("attention.sliding_window", "0")]).is_none());
 }
 
 #[test]
 fn shared_kv_allow_swa_admits_verified_gemma_family_only() {
     // Phase 1 opt-in admits SWA only for the quality-verified Gemma family.
-    assert!(classify_swa("gemma2", 0, true, &[("attention.sliding_window", "4096")]).is_none());
+    assert!(classify_swa(
+        "gemma2",
+        4096,
+        true,
+        &[("attention.sliding_window", "4096")]
+    )
+    .is_none());
     assert!(classify_swa("gemma3", 8192, true, &[]).is_none());
 }
 
 #[test]
 fn shared_kv_allow_swa_still_gates_unverified_families() {
     // Even with the opt-in set, non-allowlisted SWA archs stay native:
-    // cohere2 regresses (NoPE), llama4/phi3 are not eval-verified yet.
+    // cohere2 regresses (NoPE), llama4 is not eval-verified yet.
     assert!(classify_swa(
         "cohere2",
         4096,
@@ -517,7 +518,6 @@ fn shared_kv_allow_swa_still_gates_unverified_families() {
     )
     .is_some());
     assert!(classify_swa("llama4", 8192, true, &[]).is_some());
-    assert!(classify_swa("phi3", 0, true, &[("attention.sliding_window", "2048")]).is_some());
 }
 
 #[test]

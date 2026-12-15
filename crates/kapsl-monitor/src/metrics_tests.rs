@@ -17,6 +17,7 @@ fn set_engine_metrics_exports_cache_and_session_fields() {
     let metrics = KapslMetrics::new(&registry);
 
     metrics.set_engine_metrics(
+        "ort",
         "model-7",
         &EngineMetrics {
             kv_cache_bytes_used: 1024,
@@ -41,6 +42,12 @@ fn set_engine_metrics_exports_cache_and_session_fields() {
     assert!(text.contains(r#"kapsl_kv_cache_bytes_used{model="model-7"} 1024"#));
     assert!(text.contains(r#"kapsl_kv_cache_blocks_free{model="model-7"} 48"#));
     assert!(text.contains(r#"kapsl_kv_cache_cpu_offloaded_blocks{model="model-7"} 9"#));
+    assert!(text.contains(r#"kapsl_backend_session_pool_total{backend="ort",model="model-7"} 2"#));
+    assert!(text.contains(r#"kapsl_backend_session_pool_idle{backend="ort",model="model-7"} 1"#));
+    assert!(text.contains(
+        r#"kapsl_backend_session_pool_wait_seconds_total{backend="ort",model="model-7"} 1.25"#
+    ));
+    // The names of 0.3.2 are exported as well, for one more release.
     assert!(text.contains(r#"kapsl_onnx_session_pool_total{model="model-7"} 2"#));
     assert!(text.contains(r#"kapsl_onnx_session_pool_idle{model="model-7"} 1"#));
     assert!(text.contains(r#"kapsl_onnx_session_pool_waits_total{model="model-7"} 4"#));
@@ -53,6 +60,7 @@ fn set_engine_metrics_saturates_unsigned_values_for_prometheus() {
     let metrics = KapslMetrics::new(&registry);
 
     metrics.set_engine_metrics(
+        "ort",
         "oversized",
         &EngineMetrics {
             kv_cache_bytes_used: usize::MAX,
@@ -78,8 +86,8 @@ fn set_engine_metrics_saturates_unsigned_values_for_prometheus() {
     );
     assert_eq!(
         metrics
-            .onnx_session_pool_waits_total
-            .with_label_values(&["oversized"])
+            .session_pool_waits_total
+            .with_label_values(&["ort", "oversized"])
             .get(),
         i64::MAX
     );
@@ -226,42 +234,64 @@ fn pool_metric_values_are_safe_for_prometheus_gauges() {
 }
 
 #[test]
-fn managed_vllm_metrics_export_memory_lifecycle_and_bridge_stages() {
+fn managed_backend_metrics_export_memory_lifecycle_and_bridge_stages() {
     let registry = Arc::new(Registry::new());
     let metrics = KapslMetrics::new(&registry);
-    let memory = &["qwen", "2", "0"];
+    let memory = &["vllm", "qwen", "2", "0"];
     metrics
-        .managed_vllm
+        .managed_backend
         .kv_granted_bytes
         .with_label_values(memory)
         .set(4096);
     metrics
-        .managed_vllm
+        .managed_backend
         .kv_blocks_active
         .with_label_values(memory)
         .set(3);
     metrics
-        .managed_vllm
+        .managed_backend
         .provisional_reservation_state
-        .with_label_values(&["qwen", "2", "active"])
+        .with_label_values(&["vllm", "qwen", "2", "active"])
         .set(1);
     metrics
-        .managed_vllm
+        .managed_backend
         .bridge_stage_seconds
-        .with_label_values(&["qwen", "2", "wire", "scheduler_queue"])
+        .with_label_values(&["vllm", "qwen", "2", "wire", "scheduler_queue"])
         .observe(0.002);
     metrics
-        .managed_vllm
+        .managed_backend
         .bridge_relayed_bytes_total
-        .with_label_values(&["qwen", "2", "wire"])
+        .with_label_values(&["vllm", "qwen", "2", "wire"])
         .inc_by(512);
     metrics
-        .managed_vllm
+        .managed_backend
         .bridge_connection_attempts_total
-        .with_label_values(&["qwen", "2", "async"])
+        .with_label_values(&["vllm", "qwen", "2", "async"])
         .inc();
 
+    // Another managed backend reports the same kind of series.
+    metrics
+        .managed_backend
+        .kv_granted_bytes
+        .with_label_values(&["sglang", "phi", "0", "1"])
+        .set(2048);
+
     let text = gather_text(&registry);
+    assert!(text.contains(
+        r#"kapsl_managed_backend_kv_granted_bytes{backend="vllm",device="0",model="qwen",replica="2"} 4096"#
+    ));
+    assert!(text.contains(
+        r#"kapsl_managed_backend_kv_granted_bytes{backend="sglang",device="1",model="phi",replica="0"} 2048"#
+    ));
+    assert!(text.contains(
+        r#"kapsl_managed_backend_bridge_stage_seconds_count{backend="vllm",mode="wire",model="qwen",replica="2",stage="scheduler_queue"} 1"#
+    ));
+    assert!(text.contains(
+        r#"kapsl_managed_backend_bridge_relayed_bytes_total{backend="vllm",mode="wire",model="qwen",replica="2"} 512"#
+    ));
+
+    // The names of 0.3.2 still hold the vLLM series, and only those.
+    assert!(!text.contains(r#"kapsl_managed_vllm_kv_granted_bytes{device="1""#));
     assert!(text.contains(
         r#"kapsl_managed_vllm_kv_granted_bytes{device="0",model="qwen",replica="2"} 4096"#
     ));

@@ -35,6 +35,10 @@ use crate::global_scheduler::EngineHealth;
 use tokenizers::Tokenizer;
 use tokio::sync::mpsc;
 
+/// The name of the label this engine's allocations carry in the runtime's
+/// device pool.
+pub const ONNX_POOL_BACKEND: &str = "onnx";
+
 #[path = "onnx/batched_decode.rs"]
 mod batched_decode;
 #[path = "onnx/batched_prefill.rs"]
@@ -351,9 +355,10 @@ impl LLMEngine {
                 DeviceAllocationClass::RequestTransient => PoolAllocationClass::RequestTransient,
                 DeviceAllocationClass::Other => PoolAllocationClass::ExternallyOwned,
             };
+            let backend = PoolBackend::from_static(ONNX_POOL_BACKEND);
             let owner = self.memory_owner.map_or_else(
-                || PoolOwner::unattributed(PoolBackend::Onnx, class),
-                |(model_id, replica_id)| PoolOwner::onnx(model_id, replica_id, class),
+                || PoolOwner::unattributed(backend, class),
+                |(model_id, replica_id)| PoolOwner::new(backend, model_id, replica_id, class),
             );
             return Ok(Some(Box::new(PoolOwnerScope::enter(owner))));
         }

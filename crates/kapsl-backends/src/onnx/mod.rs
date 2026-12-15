@@ -113,9 +113,10 @@ impl OnnxBackend {
         {
             return None;
         }
+        let backend = crate::ort_pool_allocator::pool_backend();
         let owner = self.memory_owner.map_or_else(
-            || PoolOwner::unattributed(kapsl_hal::gpu_arena::PoolBackend::Onnx, class),
-            |(model_id, replica_id)| PoolOwner::onnx(model_id, replica_id, class),
+            || PoolOwner::unattributed(backend, class),
+            |(model_id, replica_id)| PoolOwner::new(backend, model_id, replica_id, class),
         );
         Some(PoolOwnerScope::enter(owner))
     }
@@ -181,7 +182,12 @@ impl OnnxBackend {
             let usage = |class| {
                 crate::ort_pool_allocator::owner_usage_bytes(
                     ordinal,
-                    PoolOwner::onnx(model_id, replica_id, class),
+                    PoolOwner::new(
+                        crate::ort_pool_allocator::pool_backend(),
+                        model_id,
+                        replica_id,
+                        class,
+                    ),
                 )
             };
             Some(PoolUsage {

@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn failed_initialization_keeps_the_extent_charged_and_unavailable() {
-    let kv = PoolOwner::native(1, 0, PoolAllocationClass::KvCache);
-    let other = PoolOwner::native(2, 0, PoolAllocationClass::TransientWorkspace);
+    let kv = PoolOwner::of("native", 1, 0, PoolAllocationClass::KvCache);
+    let other = PoolOwner::of("native", 2, 0, PoolAllocationClass::TransientWorkspace);
     let mut policy = PoolPolicy::new(64);
     let mut allocator = AlignedRangeAllocator::new(64);
     let result = allocate_initialized(1, &mut policy, &mut allocator, kv, 16, 1, |_| {
@@ -30,7 +30,7 @@ fn failed_initialization_keeps_the_extent_charged_and_unavailable() {
 
 #[test]
 fn successful_initialization_publishes_an_extent_that_can_be_explicitly_freed() {
-    let kv = PoolOwner::native(1, 0, PoolAllocationClass::KvCache);
+    let kv = PoolOwner::of("native", 1, 0, PoolAllocationClass::KvCache);
     let mut policy = PoolPolicy::new(64);
     let mut allocator = AlignedRangeAllocator::new(64);
     let mut initialized = None;
@@ -51,7 +51,7 @@ fn successful_initialization_publishes_an_extent_that_can_be_explicitly_freed() 
 
 #[test]
 fn invalid_requests_and_quota_failure_do_not_submit_initialization() {
-    let kv = PoolOwner::native(1, 0, PoolAllocationClass::KvCache);
+    let kv = PoolOwner::of("native", 1, 0, PoolAllocationClass::KvCache);
     let mut policy = PoolPolicy::new(64);
     let mut allocator = AlignedRangeAllocator::new(64);
     policy.set_quota(kv, 0, 8).unwrap();
@@ -102,12 +102,17 @@ fn kv_zero_completes_on_the_pool_stream_before_publication() {
     let pool = GpuDevicePool::new(device.clone(), 1024 * 1024).unwrap();
     device.synchronize().unwrap();
     let workspace = PoolOwner::new(
-        PoolBackend::Native,
+        PoolBackend::named("native"),
         0,
         0,
         PoolAllocationClass::TransientWorkspace,
     );
-    let kv = PoolOwner::new(PoolBackend::Native, 0, 0, PoolAllocationClass::KvCache);
+    let kv = PoolOwner::new(
+        PoolBackend::named("native"),
+        0,
+        0,
+        PoolAllocationClass::KvCache,
+    );
     pool.set_owner_quota(workspace, 1024 * 1024, 1024 * 1024)
         .unwrap();
     pool.set_owner_admitted(workspace, true).unwrap();
