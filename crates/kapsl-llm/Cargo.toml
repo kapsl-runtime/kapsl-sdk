@@ -1,6 +1,6 @@
 [package]
 name = "kapsl-llm"
-version = "0.5.1"
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,13 +12,13 @@ readme = "README.md"
 kapsl-core = { version = "0.4.0", path = "../kapsl-core" }
 kapsl-engine-api = { version = "0.3.0", path = "../kapsl-engine-api" }
 kapsl-kv-abi = { version = "0.6.0", path = "../kapsl-kv-abi" }
-kapsl-loader = { version = "0.3.2", path = "../kapsl-loader", optional = true }
+kapsl-loader = { version = "0.4.0", path = "../kapsl-loader", optional = true }
 tokio = { version = "1.32", features = ["full"] }
 uuid = { version = "1.4", features = ["v4"] }
 thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-kapsl-hal = { version = "0.3.5", path = "../kapsl-hal" }
+kapsl-hal = { version = "0.4.0", path = "../kapsl-hal" }
 futures = "0.3"
 async-stream = "0.3"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }

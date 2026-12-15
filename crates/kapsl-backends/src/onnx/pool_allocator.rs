@@ -35,6 +35,14 @@ use ort::AsPointer;
 /// allocators (see ORT's "allocator sharing between sessions" docs).
 pub const USE_ENV_ALLOCATORS_KEY: &str = "session.use_env_allocators";
 
+/// The name of the label ONNX Runtime's allocations carry in the device pool.
+pub const POOL_BACKEND: &str = "onnx";
+
+/// The label called [`POOL_BACKEND`].
+pub const fn pool_backend() -> PoolBackend {
+    PoolBackend::from_static(POOL_BACKEND)
+}
+
 /// CUDA device pointers handed to ORT must be at least 256-byte aligned.
 const CUDA_ALLOC_ALIGN: usize = 256;
 
@@ -80,7 +88,7 @@ unsafe extern "system" fn pool_alloc(
             return std::ptr::null_mut();
         }
         let owner = scoped_pool_owner_or(PoolOwner::unattributed(
-            PoolBackend::Onnx,
+            pool_backend(),
             PoolAllocationClass::ExternallyOwned,
         ));
         match state.pool.alloc(owner, size, CUDA_ALLOC_ALIGN) {
