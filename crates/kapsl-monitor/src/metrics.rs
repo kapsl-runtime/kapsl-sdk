@@ -1,5 +1,7 @@
 //! Prometheus collector definitions and snapshot-to-metric mappings.
 
+use crate::legacy_names::{BACKEND_LABEL, LegacyNames};
+use prometheus::core::Collector;
 use prometheus::{
     GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, Registry,
 };
@@ -40,11 +42,32 @@ pub struct GpuDevicePoolOwnerMetrics {
     pub allocatable_bytes: u64,
 }
 
-/// Managed-vLLM-specific observability kept separate from backend-neutral
-/// engine metrics. Labels are bounded runtime identities: model ID, replica
-/// ID, CUDA ordinal, bridge mode, and a fixed stage/error vocabulary.
+/// The start of the names of the managed-backend series.
+const MANAGED_BACKEND_PREFIX: &str = "kapsl_managed_backend_";
+/// Until 0.3.2 these series existed for managed vLLM only, under this
+/// start of a name. That backend's series are still exported under it.
+const MANAGED_VLLM_PREFIX_OF_0_3_2: &str = "kapsl_managed_vllm_";
+/// The backend whose series the 0.3.2 names stood for.
+const VLLM_BACKEND: &str = "vllm";
+/// The start of the names of the session-pool series.
+const SESSION_POOL_PREFIX: &str = "kapsl_backend_session_pool_";
+/// Until 0.3.2 the session-pool series were named after ONNX Runtime. They
+/// are still exported under that name, for every backend.
+const SESSION_POOL_PREFIX_OF_0_3_2: &str = "kapsl_onnx_session_pool_";
+
+/// Observability of a backend that runs as a managed server: the KV memory
+/// the engine grants it and the bridge that carries its requests. Kept
+/// apart from the engine metrics every backend has.
+///
+/// The first label of every series is `backend`, the id of the backend
+/// pack. The others are bounded runtime identities: model ID, replica ID,
+/// CUDA ordinal, bridge mode, and a fixed stage/error vocabulary.
+///
+/// The series of the backend called `vllm` are also exported as
+/// `kapsl_managed_vllm_*` without the `backend` label, as Kapsl 0.3.2 named
+/// them. That second name goes away in the release after this one.
 #[derive(Debug, Clone)]
-pub struct ManagedVllmMetrics {
+pub struct ManagedBackendMetrics {
     pub kv_requested_bytes: IntGaugeVec,
     pub kv_granted_bytes: IntGaugeVec,
     pub kv_minimum_bytes: IntGaugeVec,
@@ -72,38 +95,38 @@ pub struct ManagedVllmMetrics {
     pub bridge_upstream_errors_total: IntCounterVec,
 }
 
-impl ManagedVllmMetrics {
+impl ManagedBackendMetrics {
     fn new(registry: &Registry) -> Self {
-        let memory_labels = &["model", "replica", "device"];
-        let replica_labels = &["model", "replica"];
-        let bridge_labels = &["model", "replica", "mode"];
+        let memory_labels = &[BACKEND_LABEL, "model", "replica", "device"];
+        let replica_labels = &[BACKEND_LABEL, "model", "replica"];
+        let bridge_labels = &[BACKEND_LABEL, "model", "replica", "mode"];
         let kv_requested_bytes = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_kv_requested_bytes",
-                "Desired exact vLLM KV bytes per replica and CUDA device",
+                "kapsl_managed_backend_kv_requested_bytes",
+                "Desired exact KV bytes per replica and CUDA device",
             ),
             memory_labels,
         )
         .unwrap();
         let kv_granted_bytes = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_kv_granted_bytes",
-                "MemoryAuthority-granted vLLM KV bytes per replica and CUDA device",
+                "kapsl_managed_backend_kv_granted_bytes",
+                "MemoryAuthority-granted KV bytes per replica and CUDA device",
             ),
             memory_labels,
         )
         .unwrap();
         let kv_minimum_bytes = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_kv_minimum_bytes",
-                "Minimum bytes required for one maximum-length vLLM sequence",
+                "kapsl_managed_backend_kv_minimum_bytes",
+                "Minimum bytes required for one maximum-length sequence",
             ),
             memory_labels,
         )
         .unwrap();
         let kv_backing_bytes = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_kv_backing_bytes",
+                "kapsl_managed_backend_kv_backing_bytes",
                 "Physical CUDA-IPC KV backing bytes",
             ),
             memory_labels,
@@ -111,8 +134,8 @@ impl ManagedVllmMetrics {
         .unwrap();
         let kv_logical_leased_bytes = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_kv_logical_leased_bytes",
-                "Logical request-leased bytes inside the physical vLLM KV backing",
+                "kapsl_managed_backend_kv_logical_leased_bytes",
+                "Logical request-leased bytes inside the physical KV backing",
             ),
             memory_labels,
         )
@@ -121,24 +144,24 @@ impl ManagedVllmMetrics {
             IntGaugeVec::new(Opts::new(name, help), memory_labels).unwrap()
         };
         let kv_blocks_total = block_metric(
-            "kapsl_managed_vllm_kv_blocks_total",
-            "Total certified block capacity of the vLLM backing",
+            "kapsl_managed_backend_kv_blocks_total",
+            "Total certified block capacity of the KV backing",
         );
         let kv_blocks_allocated = block_metric(
-            "kapsl_managed_vllm_kv_blocks_allocated",
-            "Blocks physically allocated in the fixed vLLM backing",
+            "kapsl_managed_backend_kv_blocks_allocated",
+            "Blocks physically allocated in the fixed KV backing",
         );
         let kv_blocks_active = block_metric(
-            "kapsl_managed_vllm_kv_blocks_active",
+            "kapsl_managed_backend_kv_blocks_active",
             "Blocks covered by active logical request leases",
         );
         let kv_blocks_idle = block_metric(
-            "kapsl_managed_vllm_kv_blocks_idle",
-            "Immediately reusable idle blocks inside the vLLM backing",
+            "kapsl_managed_backend_kv_blocks_idle",
+            "Immediately reusable idle blocks inside the KV backing",
         );
         let kv_quarantine_bytes = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_kv_quarantine_bytes",
+                "kapsl_managed_backend_kv_quarantine_bytes",
                 "Bytes retained after an ambiguous shared-pool release",
             ),
             memory_labels,
@@ -146,7 +169,7 @@ impl ManagedVllmMetrics {
         .unwrap();
         let effective_target_concurrency = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_effective_target_concurrency",
+                "kapsl_managed_backend_effective_target_concurrency",
                 "Whole maximum-length sequences admitted by the exact KV grant",
             ),
             replica_labels,
@@ -154,7 +177,7 @@ impl ManagedVllmMetrics {
         .unwrap();
         let provisional_reservation_age_seconds = GaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_provisional_reservation_age_seconds",
+                "kapsl_managed_backend_provisional_reservation_age_seconds",
                 "Age of an unconsumed exact-KV reservation",
             ),
             replica_labels,
@@ -162,113 +185,115 @@ impl ManagedVllmMetrics {
         .unwrap();
         let provisional_reservation_state = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_provisional_reservation_state",
+                "kapsl_managed_backend_provisional_reservation_state",
                 "One-hot provisional reservation state",
             ),
-            &["model", "replica", "state"],
+            &[BACKEND_LABEL, "model", "replica", "state"],
         )
         .unwrap();
         let restart_generation = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_restart_generation",
-                "Current supervised managed-vLLM process generation",
+                "kapsl_managed_backend_restart_generation",
+                "Current supervised process generation of the managed backend",
             ),
             replica_labels,
         )
         .unwrap();
         let planning_reductions_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_planning_reductions_total",
+                "kapsl_managed_backend_planning_reductions_total",
                 "Exact-KV planning reductions by reason",
             ),
-            &["model", "replica", "reason"],
+            &[BACKEND_LABEL, "model", "replica", "reason"],
         )
         .unwrap();
         let planning_rejections_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_planning_rejections_total",
+                "kapsl_managed_backend_planning_rejections_total",
                 "Exact-KV planning or authority rejections by reason",
             ),
-            &["model", "replica", "reason"],
+            &[BACKEND_LABEL, "model", "replica", "reason"],
         )
         .unwrap();
         let bridge_stage_seconds = HistogramVec::new(
             HistogramOpts::new(
-                "kapsl_managed_vllm_bridge_stage_seconds",
-                "Managed-vLLM bridge latency by bounded processing stage",
+                "kapsl_managed_backend_bridge_stage_seconds",
+                "Bridge latency of the managed backend by bounded processing stage",
             )
             .buckets(vec![
                 0.0001, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0,
                 5.0, 10.0,
             ]),
-            &["model", "replica", "mode", "stage"],
+            &[BACKEND_LABEL, "model", "replica", "mode", "stage"],
         )
         .unwrap();
         let bridge_requests_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_requests_total",
-                "Managed-vLLM bridge requests by mode and streaming shape",
+                "kapsl_managed_backend_bridge_requests_total",
+                "Bridge requests of the managed backend by mode and streaming shape",
             ),
-            &["model", "replica", "mode", "stream"],
+            &[BACKEND_LABEL, "model", "replica", "mode", "stream"],
         )
         .unwrap();
         let bridge_relayed_bytes_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_relayed_bytes_total",
-                "Bytes relayed from managed vLLM",
+                "kapsl_managed_backend_bridge_relayed_bytes_total",
+                "Bytes relayed from the managed backend",
             ),
             bridge_labels,
         )
         .unwrap();
         let bridge_relayed_chunks_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_relayed_chunks_total",
-                "Response chunks relayed from managed vLLM",
+                "kapsl_managed_backend_bridge_relayed_chunks_total",
+                "Response chunks relayed from the managed backend",
             ),
             bridge_labels,
         )
         .unwrap();
         let bridge_active_streams = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_active_streams",
-                "Currently active managed-vLLM response streams",
+                "kapsl_managed_backend_bridge_active_streams",
+                "Currently active response streams of the managed backend",
             ),
             bridge_labels,
         )
         .unwrap();
         let bridge_connection_attempts_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_connection_attempts_total",
+                "kapsl_managed_backend_bridge_connection_attempts_total",
                 "New private upstream connection attempts by client implementation",
             ),
-            &["model", "replica", "client"],
+            &[BACKEND_LABEL, "model", "replica", "client"],
         )
         .unwrap();
         let bridge_open_connections = IntGaugeVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_open_connections",
+                "kapsl_managed_backend_bridge_open_connections",
                 "Private upstream connections currently owned by the bridge",
             ),
-            &["model", "replica", "client"],
+            &[BACKEND_LABEL, "model", "replica", "client"],
         )
         .unwrap();
         let bridge_cancellations_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_cancellations_total",
-                "Managed-vLLM upstream operations cancelled by downstream ownership",
+                "kapsl_managed_backend_bridge_cancellations_total",
+                "Upstream operations of the managed backend cancelled by downstream ownership",
             ),
             bridge_labels,
         )
         .unwrap();
         let bridge_upstream_errors_total = IntCounterVec::new(
             Opts::new(
-                "kapsl_managed_vllm_bridge_upstream_errors_total",
-                "Managed-vLLM upstream errors by bounded category",
+                "kapsl_managed_backend_bridge_upstream_errors_total",
+                "Upstream errors of the managed backend by bounded category",
             ),
-            &["model", "replica", "mode", "kind"],
+            &[BACKEND_LABEL, "model", "replica", "mode", "kind"],
         )
         .unwrap();
 
+        // Every series is also exported under its 0.3.2 name.
+        let mut mirrored: Vec<Box<dyn Collector>> = Vec::new();
         macro_rules! register {
             ($collector:ident) => {
                 registry
@@ -276,6 +301,7 @@ impl ManagedVllmMetrics {
                     .unwrap_or_else(|error| {
                         panic!("Failed to register {}: {error}", stringify!($collector))
                     });
+                mirrored.push(Box::new($collector.clone()));
             };
         }
         register!(kv_requested_bytes);
@@ -303,6 +329,14 @@ impl ManagedVllmMetrics {
         register!(bridge_open_connections);
         register!(bridge_cancellations_total);
         register!(bridge_upstream_errors_total);
+        registry
+            .register(Box::new(LegacyNames::new(
+                MANAGED_BACKEND_PREFIX,
+                MANAGED_VLLM_PREFIX_OF_0_3_2,
+                Some(VLLM_BACKEND),
+                mirrored,
+            )))
+            .expect("Failed to register the 0.3.2 names of the managed backend metrics");
 
         Self {
             kv_requested_bytes,
@@ -368,10 +402,13 @@ pub struct KapslMetrics {
     pub kv_partial_reuse_tokens_saved_total: IntGaugeVec,
     /// Per-model engine health: 0 = healthy, 1 = degraded, 2 = dead.
     pub engine_health: IntGaugeVec,
-    pub onnx_session_pool_total: IntGaugeVec,
-    pub onnx_session_pool_idle: IntGaugeVec,
-    pub onnx_session_pool_waits_total: IntGaugeVec,
-    pub onnx_session_pool_wait_seconds_total: GaugeVec,
+    /// The backend's pool of inference sessions, by `backend` and `model`.
+    /// Also exported as `kapsl_onnx_session_pool_*` by `model` alone, as
+    /// Kapsl 0.3.2 named these series, for one more release.
+    pub session_pool_total: IntGaugeVec,
+    pub session_pool_idle: IntGaugeVec,
+    pub session_pool_waits_total: IntGaugeVec,
+    pub session_pool_wait_seconds_total: GaugeVec,
     // Runtime-owned per-device memory authority metrics.
     pub device_memory_budget_bytes: IntGaugeVec,
     pub device_memory_pooled_bytes: IntGaugeVec,
@@ -390,7 +427,7 @@ pub struct KapslMetrics {
     pub gpu_device_pool_owner_quota_max_bytes: IntGaugeVec,
     pub gpu_device_pool_owner_admitted: IntGaugeVec,
     pub gpu_device_pool_owner_allocatable_bytes: IntGaugeVec,
-    pub managed_vllm: ManagedVllmMetrics,
+    pub managed_backend: ManagedBackendMetrics,
     gpu_device_pool_owner_labels: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     /// Most recent time-to-first-token (milliseconds) per model. Surfaced on the
     /// runtime `/api/models` so control-plane autoscalers can scale on TTFT SLOs.
@@ -605,36 +642,36 @@ impl KapslMetrics {
             &["model"],
         )
         .unwrap();
-        let onnx_session_pool_total = IntGaugeVec::new(
+        let session_pool_total = IntGaugeVec::new(
             Opts::new(
-                "kapsl_onnx_session_pool_total",
-                "Total ONNX Runtime sessions allocated across session pools",
+                "kapsl_backend_session_pool_total",
+                "Inference sessions allocated across the backend's session pools",
             ),
-            &["model"],
+            &[BACKEND_LABEL, "model"],
         )
         .unwrap();
-        let onnx_session_pool_idle = IntGaugeVec::new(
+        let session_pool_idle = IntGaugeVec::new(
             Opts::new(
-                "kapsl_onnx_session_pool_idle",
-                "Idle ONNX Runtime sessions available across session pools",
+                "kapsl_backend_session_pool_idle",
+                "Idle inference sessions available across the backend's session pools",
             ),
-            &["model"],
+            &[BACKEND_LABEL, "model"],
         )
         .unwrap();
-        let onnx_session_pool_waits_total = IntGaugeVec::new(
+        let session_pool_waits_total = IntGaugeVec::new(
             Opts::new(
-                "kapsl_onnx_session_pool_waits_total",
-                "Cumulative waits for an ONNX Runtime session",
+                "kapsl_backend_session_pool_waits_total",
+                "Cumulative waits for an inference session",
             ),
-            &["model"],
+            &[BACKEND_LABEL, "model"],
         )
         .unwrap();
-        let onnx_session_pool_wait_seconds_total = GaugeVec::new(
+        let session_pool_wait_seconds_total = GaugeVec::new(
             Opts::new(
-                "kapsl_onnx_session_pool_wait_seconds_total",
-                "Cumulative seconds spent waiting for an ONNX Runtime session",
+                "kapsl_backend_session_pool_wait_seconds_total",
+                "Cumulative seconds spent waiting for an inference session",
             ),
-            &["model"],
+            &[BACKEND_LABEL, "model"],
         )
         .unwrap();
         let model_ttft_ms = GaugeVec::new(
@@ -773,7 +810,7 @@ impl KapslMetrics {
             &["device", "owner"],
         )
         .unwrap();
-        let managed_vllm = ManagedVllmMetrics::new(registry);
+        let managed_backend = ManagedBackendMetrics::new(registry);
 
         registry
             .register(Box::new(inference_latency.clone()))
@@ -857,17 +894,30 @@ impl KapslMetrics {
             .register(Box::new(engine_health.clone()))
             .expect("Failed to register engine_health");
         registry
-            .register(Box::new(onnx_session_pool_total.clone()))
-            .expect("Failed to register onnx_session_pool_total");
+            .register(Box::new(session_pool_total.clone()))
+            .expect("Failed to register session_pool_total");
         registry
-            .register(Box::new(onnx_session_pool_idle.clone()))
-            .expect("Failed to register onnx_session_pool_idle");
+            .register(Box::new(session_pool_idle.clone()))
+            .expect("Failed to register session_pool_idle");
         registry
-            .register(Box::new(onnx_session_pool_waits_total.clone()))
-            .expect("Failed to register onnx_session_pool_waits_total");
+            .register(Box::new(session_pool_waits_total.clone()))
+            .expect("Failed to register session_pool_waits_total");
         registry
-            .register(Box::new(onnx_session_pool_wait_seconds_total.clone()))
-            .expect("Failed to register onnx_session_pool_wait_seconds_total");
+            .register(Box::new(session_pool_wait_seconds_total.clone()))
+            .expect("Failed to register session_pool_wait_seconds_total");
+        registry
+            .register(Box::new(LegacyNames::new(
+                SESSION_POOL_PREFIX,
+                SESSION_POOL_PREFIX_OF_0_3_2,
+                None,
+                vec![
+                    Box::new(session_pool_total.clone()),
+                    Box::new(session_pool_idle.clone()),
+                    Box::new(session_pool_waits_total.clone()),
+                    Box::new(session_pool_wait_seconds_total.clone()),
+                ],
+            )))
+            .expect("Failed to register the 0.3.2 names of the session-pool metrics");
         registry
             .register(Box::new(device_memory_budget_bytes.clone()))
             .expect("Failed to register device_memory_budget_bytes");
@@ -947,10 +997,10 @@ impl KapslMetrics {
             kv_partial_reuse_hits_total,
             kv_partial_reuse_tokens_saved_total,
             engine_health,
-            onnx_session_pool_total,
-            onnx_session_pool_idle,
-            onnx_session_pool_waits_total,
-            onnx_session_pool_wait_seconds_total,
+            session_pool_total,
+            session_pool_idle,
+            session_pool_waits_total,
+            session_pool_wait_seconds_total,
             device_memory_budget_bytes,
             device_memory_pooled_bytes,
             device_memory_planned_external_bytes,
@@ -967,19 +1017,25 @@ impl KapslMetrics {
             gpu_device_pool_owner_quota_max_bytes,
             gpu_device_pool_owner_admitted,
             gpu_device_pool_owner_allocatable_bytes,
-            managed_vllm,
+            managed_backend,
             gpu_device_pool_owner_labels: Arc::new(Mutex::new(HashMap::new())),
             model_ttft_ms,
         }
     }
 
     /// Export the cache, token, health, and session-pool fields from one engine
-    /// snapshot to their model-scoped Prometheus collectors.
+    /// snapshot to their model-scoped Prometheus collectors. `backend` is the id
+    /// of the backend that serves the model; the session-pool series carry it.
     ///
     /// This is the canonical [`EngineMetrics`](kapsl_engine_api::EngineMetrics)
     /// mapping for those collectors. Runtime callers should pass the complete
     /// snapshot here rather than assigning individual collectors themselves.
-    pub fn set_engine_metrics(&self, model: &str, metrics: &kapsl_engine_api::EngineMetrics) {
+    pub fn set_engine_metrics(
+        &self,
+        backend: &str,
+        model: &str,
+        metrics: &kapsl_engine_api::EngineMetrics,
+    ) {
         self.kv_cache_bytes_used
             .with_label_values(&[model])
             .set(prometheus_i64(metrics.kv_cache_bytes_used));
@@ -1028,23 +1084,28 @@ impl KapslMetrics {
         self.engine_health
             .with_label_values(&[model])
             .set(prometheus_i64(metrics.engine_health));
-        self.onnx_session_pool_total
-            .with_label_values(&[model])
+        self.session_pool_total
+            .with_label_values(&[backend, model])
             .set(prometheus_i64(metrics.onnx_session_pool_total));
-        self.onnx_session_pool_idle
-            .with_label_values(&[model])
+        self.session_pool_idle
+            .with_label_values(&[backend, model])
             .set(prometheus_i64(metrics.onnx_session_pool_idle));
-        self.onnx_session_pool_waits_total
-            .with_label_values(&[model])
+        self.session_pool_waits_total
+            .with_label_values(&[backend, model])
             .set(prometheus_i64(metrics.onnx_session_pool_waits_total));
-        self.onnx_session_pool_wait_seconds_total
-            .with_label_values(&[model])
+        self.session_pool_wait_seconds_total
+            .with_label_values(&[backend, model])
             .set(metrics.onnx_session_pool_wait_seconds_total);
     }
 
     /// Backwards-compatible name for [`Self::set_engine_metrics`].
-    pub fn set_kv_cache_metrics(&self, model: &str, metrics: &kapsl_engine_api::EngineMetrics) {
-        self.set_engine_metrics(model, metrics);
+    pub fn set_kv_cache_metrics(
+        &self,
+        backend: &str,
+        model: &str,
+        metrics: &kapsl_engine_api::EngineMetrics,
+    ) {
+        self.set_engine_metrics(backend, model, metrics);
     }
 
     /// Replace the live CUDA device-pool snapshot for `device`.
