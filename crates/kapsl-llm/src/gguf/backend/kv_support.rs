@@ -42,13 +42,6 @@ pub(super) fn gguf_shared_kv_disable_reason(model: &LlamaModel) -> Option<String
         .meta_val_str("general.architecture")
         .unwrap_or_default();
     let has_key = |suffix: &str| model.meta_val_str(&format!("{arch}.{suffix}")).is_ok();
-    let pos_int = |suffix: &str| {
-        model
-            .meta_val_str(&format!("{arch}.{suffix}"))
-            .ok()
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .is_some_and(|n| n > 0)
-    };
 
     // Phase 1: the kapsl paged-attention kernel now applies a per-layer
     // sliding-window mask, so SWA models can run on the shared-KV path. This is
@@ -56,11 +49,10 @@ pub(super) fn gguf_shared_kv_disable_reason(model: &LlamaModel) -> Option<String
     // cache. Recurrent/hybrid and MLA remain unconditionally unsupported.
     let allow_swa = gguf_env_is_truthy("KAPSL_GGUF_ENABLE_SWA_SHARED_KV");
 
-    // `n_swa` is the authoritative post-load window size: it is populated by
-    // llama.cpp's per-architecture hparam loader regardless of which GGUF key
-    // (or hard-coded default) the window came from, so it catches models the
-    // raw-metadata heuristics below would miss (see `classify_shared_kv_support`).
-    classify_shared_kv_support(&arch, model.n_swa(), allow_swa, has_key, pos_int)
+    // `n_swa` is the window llama.cpp actually applies: its per-architecture
+    // hparam loader fills it from the GGUF key or a hard-coded default, and
+    // clears it when it turns the window off (see `classify_shared_kv_support`).
+    classify_shared_kv_support(&arch, model.n_swa(), allow_swa, has_key)
 }
 
 /// Architectures whose sliding-window attention is quality-verified on the
@@ -85,9 +77,9 @@ fn swa_shared_kv_arch_verified(arch: &str) -> bool {
 ///
 /// `n_swa` is the loaded model's sliding-window size (`0` for full attention);
 /// `allow_swa` opts sliding-window models onto the shared-KV path (Phase 1,
-/// gated by `KAPSL_GGUF_ENABLE_SWA_SHARED_KV`); `has_key`/`pos_int` look up
-/// architecture-scoped GGUF metadata (already prefixed with `<arch>.` by the
-/// caller) — presence, and positive-integer value, respectively.
+/// gated by `KAPSL_GGUF_ENABLE_SWA_SHARED_KV`); `has_key` says whether an
+/// architecture-scoped GGUF metadata key (already prefixed with `<arch>.` by
+/// the caller) is present.
 #[cfg(any(
     feature = "gguf-cuda-shared-kv",
     feature = "gguf-external-kv",
@@ -98,7 +90,6 @@ pub(super) fn classify_shared_kv_support(
     n_swa: u32,
     allow_swa: bool,
     has_key: impl Fn(&str) -> bool,
-    pos_int: impl Fn(&str) -> bool,
 ) -> Option<String> {
     if arch.is_empty() {
         // Without a known architecture we cannot vet the KV geometry; stay on
@@ -106,17 +97,20 @@ pub(super) fn classify_shared_kv_support(
         return Some("unknown architecture (no general.architecture metadata)".to_string());
     }
 
-    // 1. Sliding-window / ISWA / chunked attention (Gemma 2/3, Phi-3-SWA,
+    // 1. Sliding-window / ISWA / chunked attention (Gemma 2/3,
     //    Cohere2, Llama 4, gpt-oss, …). The kapsl paged-attention kernel applies
     //    the per-layer window mask (Phase 1), but this is opt-in until verified;
     //    when disabled, keep these off the pool (llama.cpp would otherwise abort
     //    on `swa_type == NONE`).
     //
-    //    Prefer the authoritative `n_swa` over the metadata key: architectures
-    //    such as Llama 4 hard-code a non-zero window (swa_type = CHUNKED,
-    //    n_swa = 8192) when `attention.sliding_window` is absent, so the key
-    //    check alone lets them slip through.
-    let is_swa = n_swa > 0 || pos_int("attention.sliding_window");
+    //    Only the loaded `n_swa` counts, not the `attention.sliding_window`
+    //    key. Every architecture that applies a window sets `n_swa` (from the
+    //    key or a hard-coded default: Llama 4 uses swa_type = CHUNKED,
+    //    n_swa = 8192 without the key). A key with `n_swa == 0` means llama.cpp
+    //    runs full attention: Phi-3/Phi-4 GGUFs carry the key, but llama.cpp
+    //    turns Phi SWA off at load (swa_type = NONE, n_swa = 0), and
+    //    architectures without SWA support ignore the key.
+    let is_swa = n_swa > 0;
     if is_swa {
         if !allow_swa {
             // Opt-in disabled: keep every SWA model on the native cache.
