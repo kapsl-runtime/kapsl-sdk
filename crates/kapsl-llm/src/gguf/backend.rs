@@ -15,7 +15,9 @@ use kapsl_engine_api::{
 #[cfg(feature = "gguf")]
 use kapsl_engine_api::{RequestMemoryAdmission, TensorDtype};
 #[cfg(feature = "gguf-cuda-shared-kv")]
-use kapsl_hal::gpu_arena::{GpuDevicePool, GpuPoolHandle, PoolAllocationClass, PoolOwner};
+use kapsl_hal::gpu_arena::{
+    GpuDevicePool, GpuPoolHandle, PoolAllocationClass, PoolBackend, PoolOwner,
+};
 #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
 use kapsl_kv_abi::{KvBackendCapabilities, KvTopology};
 #[cfg(feature = "gguf")]
@@ -24,6 +26,10 @@ use std::path::Path;
 #[cfg(feature = "gguf")]
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
+
+/// The name of the label this backend's allocations carry in the runtime's
+/// device pool.
+pub const GGUF_POOL_BACKEND: &str = "gguf";
 
 #[cfg(feature = "gguf")]
 #[path = "backend/config.rs"]
@@ -328,7 +334,12 @@ impl GgufBackend {
         let mut backend = Self::new_cuda_shared_kv(device_id, None);
         backend.device_pool = Some((
             device_pool,
-            PoolOwner::gguf(model_id, replica_id, PoolAllocationClass::KvCache),
+            PoolOwner::new(
+                PoolBackend::from_static(GGUF_POOL_BACKEND),
+                model_id,
+                replica_id,
+                PoolAllocationClass::KvCache,
+            ),
         ));
         backend
     }

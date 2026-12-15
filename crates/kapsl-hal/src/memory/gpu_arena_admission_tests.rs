@@ -2,13 +2,15 @@ use super::*;
 
 #[test]
 fn admission_query_tracks_workloads_without_granting_borrowers_admission() {
-    let weights = PoolOwner::onnx(1, 0, PoolAllocationClass::PersistentWeights);
-    let workspace = PoolOwner::onnx(1, 0, PoolAllocationClass::TransientWorkspace);
-    let replica = PoolOwner::onnx(1, 1, PoolAllocationClass::TransientWorkspace);
-    let model = PoolOwner::onnx(2, 0, PoolAllocationClass::TransientWorkspace);
-    let backend = PoolOwner::gguf(1, 0, PoolAllocationClass::TransientWorkspace);
-    let unattributed =
-        PoolOwner::unattributed(PoolBackend::Onnx, PoolAllocationClass::TransientWorkspace);
+    let weights = PoolOwner::of("onnx", 1, 0, PoolAllocationClass::PersistentWeights);
+    let workspace = PoolOwner::of("onnx", 1, 0, PoolAllocationClass::TransientWorkspace);
+    let replica = PoolOwner::of("onnx", 1, 1, PoolAllocationClass::TransientWorkspace);
+    let model = PoolOwner::of("onnx", 2, 0, PoolAllocationClass::TransientWorkspace);
+    let backend = PoolOwner::of("gguf", 1, 0, PoolAllocationClass::TransientWorkspace);
+    let unattributed = PoolOwner::unattributed(
+        PoolBackend::named("onnx"),
+        PoolAllocationClass::TransientWorkspace,
+    );
     let mut policy = PoolPolicy::new(1024);
     let mut allocator = AlignedRangeAllocator::new(1024);
     policy.set_quota(weights, 128, 512).unwrap();
@@ -61,21 +63,21 @@ fn snapshot_admission_timing_diagnostic() {
         let mut policy = PoolPolicy::new(64 * 1024 * 1024);
         let mut allocator = AlignedRangeAllocator::new(64 * 1024 * 1024);
         for model in 0..workloads {
-            let weights = PoolOwner::onnx(model, 0, PoolAllocationClass::PersistentWeights);
+            let weights = PoolOwner::of("onnx", model, 0, PoolAllocationClass::PersistentWeights);
             policy.set_quota(weights, 1024, 64 * 1024 * 1024).unwrap();
             policy.set_admitted(weights, true);
             for class in [
                 PoolAllocationClass::PersistentWeights,
                 PoolAllocationClass::TransientWorkspace,
             ] {
-                let owner = PoolOwner::onnx(model, 0, class);
+                let owner = PoolOwner::of("onnx", model, 0, class);
                 let allocation = allocator.alloc(1, owner, 256, 16).unwrap();
                 policy.account_alloc(owner, allocation.bytes());
             }
         }
         let policy = Mutex::new(policy);
         let allocator = Mutex::new(allocator);
-        let owner = PoolOwner::onnx(0, 0, PoolAllocationClass::TransientWorkspace);
+        let owner = PoolOwner::of("onnx", 0, 0, PoolAllocationClass::TransientWorkspace);
         let iterations = if workloads <= 2 { 20_000 } else { 2_000 };
         let mut samples = Vec::new();
         for block in 0..3 {
