@@ -222,6 +222,11 @@ pub(crate) fn pack(pack: &PackManifest, prefix: &str, list: &mut Vec<ValidationE
                 "capabilities.openai_wire",
                 "only a managed pack may accept OpenAI API requests unchanged",
             );
+            errors.check(
+                !capabilities.elastic_memory,
+                "capabilities.elastic_memory",
+                "only a managed pack may have elastic memory",
+            );
             // A native accelerator pack's device memory comes from the
             // host's governed allocator, or the pack allocates it itself
             // and says so. Either way it reports every allocation.

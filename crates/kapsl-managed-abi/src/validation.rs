@@ -89,6 +89,11 @@ impl Command {
             if config.kv_connection.is_some() && !descriptor.capabilities.kv_participation {
                 return Err("KV connection requires the advertised KV capability".into());
             }
+            if config.elastic_memory && !descriptor.capabilities.elastic_memory {
+                return Err(
+                    "elastic memory requires the advertised elastic memory capability".into(),
+                );
+            }
         }
         Ok(())
     }
@@ -129,6 +134,23 @@ impl Response {
                 | Command::ActualMemory,
                 Self::Memory { report },
             ) => validate_memory_report(report),
+            (Command::MemoryDemand, Self::MemoryDemand { allocations }) => {
+                validate_demand(allocations)
+            }
+            (Command::ResizeMemory { admission }, Self::Memory { report }) => {
+                validate_memory_report(report)?;
+                for row in &report.allocations {
+                    let held = report.bytes_for_domain(&row.domain);
+                    let admitted = admission.limits.bytes_for_domain(&row.domain);
+                    if held > admitted {
+                        return Err(format!(
+                            "the adapter holds {held} bytes in {:?} after a resize to {admitted}",
+                            row.domain
+                        ));
+                    }
+                }
+                Ok(())
+            }
             (Command::Infer { request, .. }, Self::Result { result }) => {
                 validate_result(request, result)
             }
