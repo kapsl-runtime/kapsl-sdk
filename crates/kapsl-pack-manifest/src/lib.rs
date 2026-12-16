@@ -151,6 +151,10 @@ pub struct Capabilities {
     /// Managed packs only: the adapter accepts OpenAI API requests unchanged.
     #[serde(default, skip_serializing_if = "is_false")]
     pub openai_wire: bool,
+    /// Managed packs only: a loaded model can give memory back, and take it
+    /// again, while it serves.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub elastic_memory: bool,
 }
 
 /// The accelerator policy the pack producer asserts.

@@ -43,7 +43,8 @@ adapter cannot authorize work by choosing its own IDs.
 tasks, capabilities and implemented methods. The host compares these with the
 selected signed descriptor before initialization. Required lifecycle, inference,
 memory, reporting and shutdown methods must all be present. Optional batching,
-streaming, cancellation and KV methods must agree exactly with capabilities.
+streaming, cancellation, KV and elastic memory methods must agree exactly with
+capabilities.
 Streaming requires cancellation. An advertised method returning `unsupported`
 is a conformance failure. An unsupported explicit backend pin fails selection;
 the host never substitutes another adapter or embedded backend.
@@ -106,6 +107,44 @@ allocation identities and domains. Engine accounting and observed process/device
 usage remain authoritative; an adapter reporting fewer bytes does not free an
 allocation or an IPC mapping.
 
+### Elastic memory
+
+A backend with the `elastic_memory` capability can give part of a loaded
+model's memory back, and take it again, while the model serves. The capability
+and `initialize`'s `elastic_memory` are left out of the JSON when false.
+
+`initialize` carries `elastic_memory: true` when the model package turns it on.
+`planned_memory` then plans each elastic allocation at its smallest step, and
+`load` takes no more than that. Without it the backend plans what it needs at
+most, and its demand report is empty.
+
+`memory_demand` lists the elastic allocations of the loaded model, and none
+without one:
+
+| Field | Meaning |
+| --- | --- |
+| `allocation_id`, `domain` | the allocation's row in the memory reports |
+| `steps` | the sizes it can have in bytes, ascending; fixed while the model is loaded |
+| `held` | the step it has now |
+| `required` | the smallest step that serves the work that is waiting |
+| `wanted` | the step that would have served the work since the last demand report best |
+
+`resize_memory` replaces the model's grant: its `admission` lists all of the
+model's allocations, as the one for `load` does. The engine reserves a growth
+before it sends the command. It counts memory as free after a shrink only when
+the adapter has answered.
+
+The adapter answers with the memory it holds then, which is inside the new
+grant. A larger grant is a permission: the adapter may stay below it, and it
+proves that a new step fits before it uses it. For a smaller grant it waits for
+the device work that uses the memory, and releases it. An adapter that cannot
+follow answers `resource_exhausted`; it then holds what it held before, under
+the old grant. Both commands may overlap inference, whatever
+`concurrent_inference` says, and grants of requests stay valid. The engine sends
+one `resize_memory` at a time, and none beside `load` or `unload`. A request that
+does not fit the memory held waits, and fails with `resource_exhausted` when
+the engine does not grant more in time.
+
 Batch results preserve input order and request IDs. The host may overlap calls
 only when `concurrent_inference` is advertised. Cancellation remains callable
 concurrently even for adapters that serialize inference.
@@ -147,7 +186,8 @@ data plane; tensor/metadata frames do not serialize KV contents.
 | --- | --- |
 | `describe` | `descriptor` |
 | `initialize`, `load`, `unload`, `shutdown` | `ack` |
-| `planned_memory`, `planned_request_memory`, `actual_memory` | `memory` |
+| `planned_memory`, `planned_request_memory`, `actual_memory`, `resize_memory` | `memory` |
+| `memory_demand` | `memory_demand` |
 | `infer` | `result` |
 | `infer_batch` | `batch_result` |
 | `infer_stream` | zero or more `stream_chunk`, then `stream_end` |
