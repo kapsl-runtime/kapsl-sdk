@@ -7,7 +7,7 @@ use crate::gguf_backend::{
     coalesce_exact_prompt_copies, fail_pending_prefill, finish_or_activate_prefilled_sequence,
     gguf_cpu_threads, gguf_ssm_state_cache_config, gguf_timing_maybe_log, maybe_snapshot_ssm_state,
     prune_cancelled_prefill, record_gguf_decode_work_metrics, record_gguf_partial_reuse_metrics,
-    record_gguf_token_metrics, release_sequence_slot, restore_ssm_state,
+    record_gguf_token_metrics, release_sequence_slot, report_generation, restore_ssm_state,
     sequence_needs_kv_after_first, snapshot_ssm_session_state, token_piece_bytes,
     update_gguf_metrics, ActiveSeq, ComputeMemorySlot, ContextMemory, GgufBackendSamplers,
     GgufEmitResult, GgufEndTokens, GgufRequest, GgufServingConfig, GgufTimingGuard, GgufWeights,
@@ -15,7 +15,7 @@ use crate::gguf_backend::{
     GGUF_TIMING_BATCH_BUILD_US, GGUF_TIMING_DECODE_CALLS, GGUF_TIMING_DECODE_US,
 };
 use crate::gguf_sequence_admission::RequestGuard;
-use kapsl_engine_api::{EngineError, EngineMetrics};
+use kapsl_engine_api::{EngineError, EngineMetrics, GenerationFinishReason};
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::token::LlamaToken;
@@ -706,9 +706,14 @@ pub(super) fn run_scheduler(
                         piece,
                         may_stop,
                     ) {
-                        GgufEmitResult::Continue | GgufEmitResult::Stopped => {
+                        emitted @ (GgufEmitResult::Continue | GgufEmitResult::Stopped) => {
                             seq.last_token = next_tok;
                             seq.n_generated = next_generated;
+                            // A stop marker in the last allowed token still
+                            // ends the reply by itself.
+                            if matches!(emitted, GgufEmitResult::Continue) {
+                                seq.finish_reason = GenerationFinishReason::Length;
+                            }
                         }
                         GgufEmitResult::Disconnected => {}
                     }
@@ -764,6 +769,14 @@ pub(super) fn run_scheduler(
                 snapshot_ssm_session_state(&ctx, cache, sid, &done.absorbed, done.seq_id);
             }
             release_sequence_slot(&mut ctx, &mut available_ids, done.seq_id);
+            if done.error.is_none() {
+                report_generation(
+                    done._memory_guard.as_ref(),
+                    done.finish_reason,
+                    done.prompt_tokens,
+                    done.n_generated.max(0) as usize,
+                );
+            }
             drop(done._memory_guard.take());
             if let Some(error) = done.error {
                 done.response.send_error(error);

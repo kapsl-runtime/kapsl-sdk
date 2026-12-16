@@ -709,7 +709,7 @@ impl LLMEngine {
                 )
             };
             let mut finish_reason = None;
-            let (old_len, old_status, new_len, new_status, text) = {
+            let (old_len, old_status, new_len, new_status, outcome, text) = {
                 let mut seq = item.seq_arc.lock().unwrap();
                 let old_len = seq.get_len();
                 let old_status = seq.status;
@@ -727,7 +727,14 @@ impl LLMEngine {
                 }
                 let text =
                     Self::decode_next_token(self.tokenizer.as_ref().unwrap(), &mut seq, next);
-                (old_len, old_status, seq.get_len(), seq.status, text)
+                (
+                    old_len,
+                    old_status,
+                    seq.get_len(),
+                    seq.status,
+                    seq.generation_outcome(),
+                    text,
+                )
             };
 
             if old_len != new_len || old_status != new_status {
@@ -737,6 +744,9 @@ impl LLMEngine {
                 }
                 if old_status != new_status {
                     group.update_seq_status(old_status, new_status);
+                }
+                if let Some(outcome) = outcome {
+                    group.report_generation(outcome);
                 }
             }
 
