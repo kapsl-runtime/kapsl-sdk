@@ -1,10 +1,11 @@
 use crate::{
     BatchingMode, BatchingPolicy, BinaryTensorPacket, CancellationToken, Engine, EngineError,
-    EngineMetrics, EngineStream, ExternalDeviceMemoryReport, InferenceRequest, MemoryAllocation,
-    MemoryAllocationClass, MemoryAllocationSource, MemoryDomain, MemoryReport, OpenAiWireEndpoint,
-    OpenAiWireFormat, OpenAiWireHeader, OpenAiWireHeaderName, OpenAiWireMetadata,
-    OpenAiWireRequest, OpenAiWireResponseHead, OpenAiWireStreamResponse, RequestMemoryAdmission,
-    RequestMetadata, TensorDtype,
+    EngineMetrics, EngineStream, ExternalDeviceMemoryReport, GenerationFinishReason,
+    GenerationOutcome, InferenceRequest, MemoryAllocation, MemoryAllocationClass,
+    MemoryAllocationSource, MemoryDomain, MemoryReport, OpenAiWireEndpoint, OpenAiWireFormat,
+    OpenAiWireHeader, OpenAiWireHeaderName, OpenAiWireMetadata, OpenAiWireRequest,
+    OpenAiWireResponseHead, OpenAiWireStreamResponse, RequestMemoryAdmission, RequestMetadata,
+    TensorDtype,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -414,4 +415,47 @@ fn the_session_pool_figures_read_and_write_the_wire_fields() {
     assert!(wire.get("session_pool").is_none());
     let read: EngineMetrics = serde_json::from_value(wire).unwrap();
     assert_eq!(read.session_pool(), pool);
+}
+
+#[test]
+fn a_generation_outcome_reaches_every_clone_of_the_request_handle() {
+    let caller = CancellationToken::new();
+    let backend = caller.clone();
+    assert_eq!(caller.generation(), None);
+
+    backend.report_generation(GenerationOutcome::new(
+        GenerationFinishReason::Length,
+        12,
+        8,
+    ));
+    let outcome = caller.generation().expect("reported outcome");
+    assert_eq!(outcome.finish_reason, GenerationFinishReason::Length);
+    assert_eq!((outcome.prompt_tokens, outcome.completion_tokens), (12, 8));
+    assert!(
+        !caller.is_cancelled(),
+        "a report does not cancel the request"
+    );
+
+    // A second run of the same request replaces the report.
+    backend.report_generation(GenerationOutcome::new(GenerationFinishReason::Stop, 12, 3));
+    assert_eq!(
+        caller.generation().map(|outcome| outcome.completion_tokens),
+        Some(3)
+    );
+    assert_eq!(CancellationToken::new().generation(), None);
+}
+
+#[test]
+fn a_generation_outcome_has_a_stable_json_form() {
+    let outcome = GenerationOutcome::new(GenerationFinishReason::Length, 12, 8);
+    let json = serde_json::json!({
+        "finish_reason": "length",
+        "prompt_tokens": 12,
+        "completion_tokens": 8
+    });
+    assert_eq!(serde_json::to_value(outcome).unwrap(), json);
+    assert_eq!(
+        serde_json::from_value::<GenerationOutcome>(json).unwrap(),
+        outcome
+    );
 }

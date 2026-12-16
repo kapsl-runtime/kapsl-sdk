@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-engine-api"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llm"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "async-stream",
