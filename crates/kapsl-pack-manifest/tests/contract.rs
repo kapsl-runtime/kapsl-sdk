@@ -178,6 +178,22 @@ fn native_pack_has_no_openai_wire() {
 }
 
 #[test]
+fn only_a_managed_pack_has_elastic_memory() {
+    let mut pack = example("managed-pack.json");
+    let manifest = PackManifest::from_value(pack.clone()).unwrap();
+    assert!(!manifest.capabilities.elastic_memory);
+    set(&mut pack, "/capabilities/elastic_memory", json!(true));
+    let manifest = PackManifest::from_value(pack.clone()).unwrap();
+    assert!(manifest.capabilities.elastic_memory);
+    assert_eq!(serde_json::to_value(&manifest).unwrap(), pack);
+    assert_rejected(
+        "native-pack.json",
+        |p| set(p, "/capabilities/elastic_memory", json!(true)),
+        "elastic_memory",
+    );
+}
+
+#[test]
 fn streaming_requires_cancellation() {
     assert_rejected(
         "managed-pack.json",
