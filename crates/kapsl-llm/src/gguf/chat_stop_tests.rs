@@ -212,3 +212,53 @@ async fn chat_stop_min_new_tokens_holds_when_sampling_greedily() {
     );
     assert!(!held.contains("<|"), "turn marker leaked: {held:?}");
 }
+
+/// `max_tokens` cuts a reply (`Length`, with exactly that many tokens), and a
+/// reply the model ends by itself stops below its limit. Unary and streamed
+/// requests report the same.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs KAPSL_TEST_GGUF (real GGUF, CPU)"]
+async fn chat_stop_reports_why_the_reply_ended() {
+    use futures::StreamExt;
+    use kapsl_engine_api::{CancellationToken, GenerationFinishReason};
+
+    let mut backend = GgufBackend::new();
+    backend
+        .load(&model_path("KAPSL_TEST_GGUF"))
+        .await
+        .expect("load gguf");
+    let long = "Write a long story about a lighthouse.";
+    let short = "Answer with one word. What is the capital of France?";
+    for (prompt, limit, expected) in [
+        (long, 1, GenerationFinishReason::Length),
+        (long, 8, GenerationFinishReason::Length),
+        (short, 200, GenerationFinishReason::Stop),
+    ] {
+        let mut outcomes = Vec::new();
+        for streamed in [false, true] {
+            let caller = CancellationToken::new();
+            let mut request = request(prompt, limit);
+            request.cancellation = Some(caller.clone());
+            if streamed {
+                let mut stream = backend.infer_stream(&request);
+                while let Some(chunk) = stream.next().await {
+                    chunk.expect("chunk");
+                }
+            } else {
+                backend.infer(&request).expect("reply");
+            }
+            outcomes.push(caller.generation().expect("the reply reports its outcome"));
+        }
+        assert_eq!(outcomes[0], outcomes[1], "unary and streamed agree");
+        let outcome = outcomes[0];
+        println!("{prompt:?} limit {limit}: {outcome:?}");
+        assert_eq!(outcome.finish_reason, expected, "{prompt:?} limit {limit}");
+        assert!(outcome.prompt_tokens > 0);
+        if expected == GenerationFinishReason::Length {
+            assert_eq!(outcome.completion_tokens, u64::from(limit));
+        } else {
+            assert!(outcome.completion_tokens < u64::from(limit));
+        }
+    }
+    backend.unload();
+}

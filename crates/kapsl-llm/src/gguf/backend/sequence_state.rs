@@ -7,7 +7,7 @@ use crate::gguf_backend::{
     GGUF_TIMING_SAMPLE_CALLS, GGUF_TIMING_SAMPLE_US,
 };
 use crate::gguf_sequence_admission::{RequestAdmission, RequestGuard};
-use kapsl_engine_api::EngineError;
+use kapsl_engine_api::{EngineError, GenerationFinishReason};
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
@@ -108,6 +108,8 @@ pub(super) struct ActiveSeq {
     pub(super) output: Vec<u8>,
     pub(super) stop_filter: GgufStopFilter,
     pub(super) response: GgufResponse,
+    /// Why the sequence retired. `Stop` until it runs into `max_tokens`.
+    pub(super) finish_reason: GenerationFinishReason,
     pub(super) error: Option<EngineError>,
     /// Session key for the SSM resume-state snapshot taken at retirement.
     pub(super) session_id: Option<String>,

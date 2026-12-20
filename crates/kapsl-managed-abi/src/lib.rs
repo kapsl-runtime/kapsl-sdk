@@ -10,7 +10,8 @@ use std::io::{self, BufRead, Read, Write};
 
 use kapsl_engine_api::{
     BinaryTensorPacket, EngineMetrics, EngineModelInfo, InferenceRequest, KvBackendCapabilities,
-    KvTopology, MemoryReport, OpenAiWireRequest, OpenAiWireResponse, OpenAiWireResponseHead,
+    KvTopology, MemoryDomain, MemoryReport, OpenAiWireRequest, OpenAiWireResponse,
+    OpenAiWireResponseHead,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -109,6 +110,8 @@ pub enum Method {
     InferStream,
     Cancel,
     ActualMemory,
+    MemoryDemand,
+    ResizeMemory,
     Metrics,
     ModelInfo,
     BatchingPolicy,
@@ -129,6 +132,14 @@ pub struct Capabilities {
     pub concurrent_inference: bool,
     pub openai_wire: bool,
     pub kv_participation: bool,
+    /// A loaded model can give memory back and take it again while it
+    /// serves. Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub elastic_memory: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +219,8 @@ impl Descriptor {
             (self.capabilities.cancellation, Method::Cancel),
             (self.capabilities.kv_participation, Method::KvCapabilities),
             (self.capabilities.kv_participation, Method::KvTopology),
+            (self.capabilities.elastic_memory, Method::MemoryDemand),
+            (self.capabilities.elastic_memory, Method::ResizeMemory),
         ] {
             if enabled != self.methods.contains(&method) {
                 return Err(format!(
@@ -242,6 +255,11 @@ pub struct Initialize {
     /// Opaque endpoint configuration for the separately negotiated KV ABI.
     /// This does not authorize inference, launch or changes to memory grants.
     pub kv_connection: Option<Value>,
+    /// The model package turns elastic memory on: `planned_memory` plans each
+    /// elastic allocation at its smallest step. Needs the `elastic_memory`
+    /// capability. Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub elastic_memory: bool,
 }
 
 /// An engine-issued reservation, bound to this envelope's instance and owner.
@@ -272,6 +290,63 @@ impl Admission {
         }
         validate_memory_report(&self.limits)
     }
+}
+
+/// An allocation of the loaded model that the engine can grow and shrink.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ElasticAllocation {
+    /// The allocation's row in the memory reports.
+    pub allocation_id: String,
+    pub domain: MemoryDomain,
+    /// The sizes in bytes the allocation can have, ascending. They stay the
+    /// same while the model is loaded.
+    pub steps: Vec<usize>,
+    /// The step it has now.
+    pub held: usize,
+    /// The smallest step that serves the work that is waiting.
+    pub required: usize,
+    /// The step that would have served the work since the last demand report
+    /// best. At least `required`.
+    pub wanted: usize,
+}
+
+fn validate_demand(allocations: &[ElasticAllocation]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for row in allocations {
+        if row.allocation_id.trim().is_empty()
+            || !seen.insert((&row.domain, row.allocation_id.as_str()))
+        {
+            return Err("managed memory demand contains invalid allocation identities".into());
+        }
+        if row.steps.first().is_none_or(|smallest| *smallest == 0)
+            || row.steps.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(format!(
+                "the steps of {} must be nonzero and ascending",
+                row.allocation_id
+            ));
+        }
+        for (name, bytes) in [
+            ("held", row.held),
+            ("required", row.required),
+            ("wanted", row.wanted),
+        ] {
+            if row.steps.binary_search(&bytes).is_err() {
+                return Err(format!(
+                    "{name} of {} is {bytes} bytes, which is none of its steps",
+                    row.allocation_id
+                ));
+            }
+        }
+        if row.required > row.wanted {
+            return Err(format!(
+                "{} requires more memory than it wants",
+                row.allocation_id
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_memory_report(report: &MemoryReport) -> Result<(), String> {
@@ -342,6 +417,13 @@ pub enum Command {
         request_ids: Vec<u64>,
     },
     ActualMemory,
+    /// What the elastic allocations of the loaded model hold and could use.
+    MemoryDemand,
+    /// Replace the model's grant. The adapter answers with the memory it
+    /// holds then, which is inside `admission`.
+    ResizeMemory {
+        admission: Admission,
+    },
     Metrics,
     ModelInfo,
     BatchingPolicy,
@@ -365,6 +447,8 @@ impl Command {
             Self::InferStream { .. } => Method::InferStream,
             Self::Cancel { .. } => Method::Cancel,
             Self::ActualMemory => Method::ActualMemory,
+            Self::MemoryDemand => Method::MemoryDemand,
+            Self::ResizeMemory { .. } => Method::ResizeMemory,
             Self::Metrics => Method::Metrics,
             Self::ModelInfo => Method::ModelInfo,
             Self::BatchingPolicy => Method::BatchingPolicy,
@@ -404,6 +488,7 @@ impl Command {
                 }
                 admission.validate_for(&[])
             }
+            Self::ResizeMemory { admission } => admission.validate_for(&[]),
             Self::Cancel { request_ids } => {
                 if request_ids.is_empty()
                     || request_ids.contains(&0)
@@ -535,6 +620,10 @@ pub enum Response {
     Ack,
     Memory {
         report: MemoryReport,
+    },
+    /// Empty for a model without elastic allocations.
+    MemoryDemand {
+        allocations: Vec<ElasticAllocation>,
     },
     Metrics {
         metrics: EngineMetrics,

@@ -62,4 +62,35 @@ mod tests {
 
         assert!(group.is_finished());
     }
+
+    #[cfg(feature = "onnx")]
+    #[test]
+    fn sequence_outcome_counts_the_reply_without_its_end_token() {
+        use kapsl_engine_api::{GenerationFinishReason, GenerationOutcome};
+
+        // An earlier turn of the session is context, not part of this reply.
+        let mut seq = Sequence::new(0, String::new(), vec![1, 2, 3]);
+        seq.append_token_id(4, 0.0);
+        seq.generated_this_turn = 0;
+        for token in [5, 6, 7] {
+            seq.append_token_id(token, 0.0);
+        }
+        seq.status = SequenceStatus::Running;
+        assert_eq!(seq.generation_outcome(), None);
+
+        seq.status = SequenceStatus::Finished(FinishReason::Length);
+        assert_eq!(
+            seq.generation_outcome(),
+            Some(GenerationOutcome::new(GenerationFinishReason::Length, 4, 3))
+        );
+        seq.status = SequenceStatus::Finished(FinishReason::Stop);
+        assert_eq!(
+            seq.generation_outcome(),
+            Some(GenerationOutcome::new(GenerationFinishReason::Stop, 4, 2))
+        );
+        for failed in [FinishReason::Cancelled, FinishReason::Error] {
+            seq.status = SequenceStatus::Finished(failed);
+            assert_eq!(seq.generation_outcome(), None);
+        }
+    }
 }

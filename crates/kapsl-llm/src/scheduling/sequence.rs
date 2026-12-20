@@ -1,6 +1,8 @@
 //! Sequence state and sampling parameters shared by LLM schedulers.
 
 use kapsl_engine_api::CancellationToken;
+#[cfg(feature = "onnx")]
+use kapsl_engine_api::{GenerationFinishReason, GenerationOutcome};
 use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(feature = "onnx")]
@@ -145,6 +147,24 @@ impl Sequence {
         matches!(self.status, SequenceStatus::Finished(_))
     }
 
+    /// The outcome of a generation that ended by itself or at its token limit.
+    #[cfg(feature = "onnx")]
+    pub(crate) fn generation_outcome(&self) -> Option<GenerationOutcome> {
+        let (finish_reason, end_tokens) = match self.status {
+            // The end token is in `generated_this_turn` but not in the reply.
+            SequenceStatus::Finished(FinishReason::Stop) => (GenerationFinishReason::Stop, 1),
+            SequenceStatus::Finished(FinishReason::Length) => (GenerationFinishReason::Length, 0),
+            _ => return None,
+        };
+        let prompt_tokens = self.get_len().saturating_sub(self.generated_this_turn);
+        let completion_tokens = self.generated_this_turn.saturating_sub(end_tokens);
+        Some(GenerationOutcome::new(
+            finish_reason,
+            prompt_tokens as u64,
+            completion_tokens as u64,
+        ))
+    }
+
     pub fn reset_decode_stream(&mut self) {
         self.decode_stream_prefix.clear();
         #[cfg(feature = "onnx")]
@@ -249,6 +269,15 @@ impl SequenceGroup {
         } else {
             0
         };
+    }
+
+    /// Tell the caller how the generation ended. Call this before the terminal
+    /// output, which is when the caller reads it.
+    #[cfg(feature = "onnx")]
+    pub(crate) fn report_generation(&self, outcome: GenerationOutcome) {
+        if let Some(request) = self.cancellation.as_ref() {
+            request.report_generation(outcome);
+        }
     }
 
     pub fn update_seq_len(&mut self, seq_id: u64, new_len: usize) {

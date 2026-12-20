@@ -1,17 +1,9 @@
-//! Who a pool allocation belongs to: the backend, allocation class,
-//! owner and workload, and the owner a thread allocates for inside a
-//! scope.
+//! Who a pool allocation belongs to: the backend's label, allocation
+//! class, owner and workload, and the owner a thread allocates for inside
+//! a scope.
 
+use crate::gpu_arena::PoolBackend;
 use std::cell::Cell;
-
-/// Backend family responsible for a device-pool allocation.
-#[cfg(feature = "cuda")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PoolBackend {
-    Onnx,
-    Gguf,
-    Native,
-}
 
 /// Backend-neutral purpose of a device-pool allocation.
 #[cfg(feature = "cuda")]
@@ -90,16 +82,15 @@ impl PoolOwner {
         }
     }
 
-    pub const fn onnx(model_id: u32, replica_id: u32, class: PoolAllocationClass) -> Self {
-        Self::new(PoolBackend::Onnx, model_id, replica_id, class)
-    }
-
-    pub const fn gguf(model_id: u32, replica_id: u32, class: PoolAllocationClass) -> Self {
-        Self::new(PoolBackend::Gguf, model_id, replica_id, class)
-    }
-
-    pub const fn native(model_id: u32, replica_id: u32, class: PoolAllocationClass) -> Self {
-        Self::new(PoolBackend::Native, model_id, replica_id, class)
+    /// An owner for the backend called `backend`, for this crate's tests.
+    #[cfg(test)]
+    pub(crate) fn of(
+        backend: &str,
+        model_id: u32,
+        replica_id: u32,
+        class: PoolAllocationClass,
+    ) -> Self {
+        Self::new(PoolBackend::named(backend), model_id, replica_id, class)
     }
 
     pub const fn backend(self) -> PoolBackend {
