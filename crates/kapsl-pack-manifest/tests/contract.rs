@@ -10,6 +10,7 @@ fn example(name: &str) -> Value {
     let text = match name {
         "native-pack.json" => include_str!("fixtures/native-pack.json"),
         "managed-pack.json" => include_str!("fixtures/managed-pack.json"),
+        "container-pack.json" => include_str!("fixtures/container-pack.json"),
         "index.json" => include_str!("fixtures/index.json"),
         other => panic!("no fixture {other}"),
     };
@@ -98,13 +99,25 @@ fn managed_example() {
 }
 
 #[test]
+fn container_example() {
+    assert_eq!(
+        check_pack(example("container-pack.json")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn index_example() {
     assert_eq!(check_index(example("index.json")), Vec::<String>::new());
 }
 
 #[test]
 fn examples_serialize_back_to_the_same_json() {
-    for name in ["native-pack.json", "managed-pack.json"] {
+    for name in [
+        "native-pack.json",
+        "managed-pack.json",
+        "container-pack.json",
+    ] {
         let original = example(name);
         let manifest = PackManifest::from_value(original.clone()).unwrap();
         assert_eq!(serde_json::to_value(&manifest).unwrap(), original, "{name}");
@@ -480,5 +493,165 @@ fn index_fields_have_their_formats() {
     assert_index_rejected(
         |index| set(index, "/packs/0/download_bytes", json!(0)),
         &["packs[0].download_bytes"],
+    );
+}
+
+// A managed pack whose entrypoint runs in an image pinned by digest (0.3.4).
+
+const DIGEST: &str = "sha256:4444444444444444444444444444444444444444444444444444444444444444";
+
+fn container_with(change: impl FnOnce(&mut Value)) -> Vec<String> {
+    let mut pack = example("container-pack.json");
+    change(&mut pack);
+    check_pack(pack)
+}
+
+#[test]
+fn container_is_read_into_its_type() {
+    let manifest = PackManifest::from_value(example("container-pack.json")).unwrap();
+    let container = manifest.container.expect("the example has a container");
+    assert!(container.image.ends_with(DIGEST));
+    assert_eq!(container.image_bytes, 17_179_869_184);
+    assert_eq!(container.shm_bytes, Some(8_589_934_592));
+    let managed = PackManifest::from_value(example("managed-pack.json")).unwrap();
+    assert!(managed.container.is_none());
+}
+
+#[test]
+fn image_references_that_pin_a_digest() {
+    for image in [
+        format!("example-server@{DIGEST}"),
+        format!("docker.io/library/example-server@{DIGEST}"),
+        format!("localhost:5000/kapsl/example_server@{DIGEST}"),
+        format!("ghcr.io/kapsl-runtime/example.server-cu130@{DIGEST}"),
+        format!("example__server/a--b@{DIGEST}"),
+    ] {
+        let errors = container_with(|p| set(p, "/container/image", json!(image)));
+        assert_eq!(errors, Vec::<String>::new(), "{image}");
+    }
+}
+
+#[test]
+fn image_is_never_chosen_by_tag() {
+    for image in [
+        "registry.example.com/backends/example-server:latest".to_string(),
+        format!("registry.example.com/backends/example-server:1.0@{DIGEST}"),
+        format!(
+            "registry.example.com/backends/example-server@sha256:{}",
+            "A".repeat(64)
+        ),
+        format!(
+            "registry.example.com/backends/example-server@sha256:{}",
+            "4".repeat(63)
+        ),
+        format!("Registry.example.com/Backends/example-server@{DIGEST}"),
+        format!("localhost:5000@{DIGEST}"),
+        format!("example___server@{DIGEST}"),
+        format!("example-server@{DIGEST}@{DIGEST}"),
+        format!("/example-server@{DIGEST}"),
+        format!("{}/example@{DIGEST}", "a".repeat(512)),
+    ] {
+        let errors = container_with(|p| set(p, "/container/image", json!(image)));
+        assert!(
+            errors
+                .iter()
+                .any(|message| message.contains("container.image")),
+            "{image}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn only_managed_packs_run_in_a_container() {
+    let container = example("container-pack.json")["container"].clone();
+    assert_rejected(
+        "native-pack.json",
+        |p| set(p, "/container", container),
+        "only a managed pack runs in a container",
+    );
+}
+
+#[test]
+fn container_packs_run_on_linux_only() {
+    for platform in ["macos-aarch64", "windows-x86_64"] {
+        let errors = container_with(|p| set(p, "/platform", json!(platform)));
+        assert!(
+            errors.iter().any(|message| message.contains("Linux only")),
+            "{platform}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn container_pack_has_no_bootstrap_installer() {
+    let errors = container_with(|p| {
+        set(
+            p,
+            "/installer",
+            json!({"kind": "bootstrap", "path": "bin/bootstrap.sh"}),
+        );
+        set(p, "/files/bin~1bootstrap.sh", json!("2".repeat(64)));
+    });
+    assert!(
+        errors
+            .iter()
+            .any(|message| message.contains("no bootstrap installer")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn container_pack_has_no_kv_participation_yet() {
+    for errors in [
+        container_with(|p| set(p, "/capabilities/kv_participation", json!(true))),
+        container_with(|p| set(p, "/kv_mode", json!("shared_pool"))),
+    ] {
+        assert!(
+            errors.iter().any(|message| message.contains("KV memory")),
+            "{errors:?}"
+        );
+    }
+    assert_eq!(
+        container_with(|p| set(p, "/kv_mode", json!("native"))),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn container_fields() {
+    let errors = container_with(|p| remove(p, "/container/image_bytes"));
+    assert!(
+        errors.iter().any(|m| m.contains("image_bytes")),
+        "{errors:?}"
+    );
+    let errors = container_with(|p| set(p, "/container/shm_bytes", json!(0)));
+    assert!(
+        errors.iter().any(|m| m.contains("container.shm_bytes")),
+        "{errors:?}"
+    );
+    let errors = container_with(|p| set(p, "/container/image_bytes", json!(0)));
+    assert!(
+        errors.iter().any(|m| m.contains("container.image_bytes")),
+        "{errors:?}"
+    );
+    let errors = container_with(|p| set(p, "/container/network", json!("host")));
+    assert!(errors.iter().any(|m| m.contains("network")), "{errors:?}");
+    assert_eq!(
+        container_with(|p| remove(p, "/container/shm_bytes")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn container_entrypoint_is_still_a_signed_file_of_the_pack() {
+    let errors = container_with(|p| remove(p, "/files/bin~1kapsl-example-adapter"));
+    assert!(
+        errors.iter().any(|m| m.contains("entrypoint")),
+        "{errors:?}"
+    );
+    let errors = container_with(|p| set(p, "/entrypoint", json!("/opt/adapter")));
+    assert!(
+        errors.iter().any(|m| m.contains("entrypoint")),
+        "{errors:?}"
     );
 }

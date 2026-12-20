@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "backend": "example-container",
+  "profile": "cu130",
+  "pack_version": "0.9.0+abc123",
+  "runtime_abi": 1,
+  "adapter_abi": "kapsl-managed-v1",
+  "compatible_kapsl": "=0.3.4",
+  "platform": "linux-x86_64",
+  "architecture": "x86_64",
+  "accelerator_profile": "cuda",
+  "accelerator_requirements": {
+    "kind": "cuda"
+  },
+  "minimum_cuda": "13.0",
+  "execution_mode": "managed",
+  "formats": [
+    "safetensors"
+  ],
+  "model_types": [
+    "causal-lm"
+  ],
+  "tasks": [
+    "generate"
+  ],
+  "capabilities": {
+    "batching": true,
+    "streaming": true,
+    "cancellation": true,
+    "memory_reporting": true,
+    "governed_device_allocator": false,
+    "scoped_device_allocator": false,
+    "kv_participation": false,
+    "concurrent_inference": true,
+    "openai_wire": true
+  },
+  "memory_behavior": {
+    "planned_reporting": true,
+    "live_reporting": true,
+    "request_reporting": true,
+    "synchronize_before_free": false
+  },
+  "memory": {
+    "host_bytes": 2147483648
+  },
+  "limits": {
+    "tensor_parallel": 8,
+    "replicas": 1
+  },
+  "priority": 40,
+  "entrypoint": "bin/kapsl-example-adapter",
+  "container": {
+    "image": "registry.example.com/backends/example-server@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+    "image_bytes": 17179869184,
+    "shm_bytes": 8589934592
+  },
+  "installed_bytes": 1048576,
+  "files": {
+    "bin/kapsl-example-adapter": "1111111111111111111111111111111111111111111111111111111111111111",
+    "licenses/Apache-2.0.txt": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "licenses": [
+    {
+      "name": "Apache-2.0",
+      "path": "licenses/Apache-2.0.txt",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  ]
+}
