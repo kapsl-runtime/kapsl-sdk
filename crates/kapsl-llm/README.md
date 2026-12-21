@@ -67,8 +67,7 @@ They do not establish real GPU correctness or performance qualification.
 ## GGUF pooled tasks
 
 `GgufPooledBackend` serves GGUF models whose manifest task is `embed`,
-`rerank` or `classify` (`EngineKind::GgufEmbed`, `GgufRerank`, `GgufClassify`)
-through llama.cpp pooling. One worker thread owns a llama.cpp context with
+`rerank` or `classify` through llama.cpp pooling. One worker thread owns a llama.cpp context with
 embeddings enabled; its memory is cleared before every batch, so no state
 outlives a request. Weights come from the same shared cache as `GgufBackend`.
 

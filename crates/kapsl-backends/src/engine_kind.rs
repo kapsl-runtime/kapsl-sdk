@@ -1,6 +1,10 @@
 //! Classification of a manifest's `framework` string into the
 //! runtime engine family it selects.
 //!
+//! This is how the backend factory of this crate chooses what to build. It
+//! is not part of the model contract: the engine matches a model against
+//! backend packs with `kapsl_core::ModelContract`, which names no backend.
+//!
 //! Historically the `framework` field was compared against string literals
 //! (`"gguf"`, `"llm"`, `"native"`, `"safetensors"`, …) in many places across the
 //! backend factory and the CLI. That scattered, stringly-typed dispatch made it
@@ -14,9 +18,8 @@
 //! never be handed to ONNX Runtime merely because an old string-dispatch `else`
 //! arm used to select the ONNX backend.
 
-use crate::loader::Manifest;
-// Moved to `model_contract`; re-exported so `engine_kind::effective_*` keeps working.
-pub use crate::model_contract::{effective_format, effective_model_type, effective_task};
+use kapsl_core::loader::Manifest;
+use kapsl_core::model_contract::{effective_format, effective_model_type, effective_task};
 
 /// The runtime engine family selected by a package's `framework`.
 ///

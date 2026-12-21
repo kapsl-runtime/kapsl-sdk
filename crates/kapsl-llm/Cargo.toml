@@ -1,6 +1,6 @@
 [package]
 name = "kapsl-llm"
-version = "0.6.1"
+version = "0.7.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ description = "Large language model inference with GGUF and ONNX backend support
 readme = "README.md"
 
 [dependencies]
-kapsl-core = { version = "0.4.0", path = "../kapsl-core" }
+kapsl-core = { version = "0.5.0", path = "../kapsl-core" }
 kapsl-engine-api = { version = "0.3.3", path = "../kapsl-engine-api" }
 kapsl-kv-abi = { version = "0.6.0", path = "../kapsl-kv-abi" }
 kapsl-loader = { version = "0.4.0", path = "../kapsl-loader", optional = true }
