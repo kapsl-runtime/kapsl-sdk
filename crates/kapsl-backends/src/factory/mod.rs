@@ -179,7 +179,7 @@ fn maybe_wrap_onnx_postprocess(
         EngineKind::OnnxTranscribe => {
             // metadata.transcribe is optional (defaults to blank-0, collapse on).
             let cfg = match manifest.metadata.as_ref().and_then(|m| m.get("transcribe")) {
-                Some(spec) => serde_yaml::from_value(spec.clone())
+                Some(spec) => yaml_serde::from_value(spec.clone())
                     .map_err(|e| format!("invalid metadata.transcribe: {e}"))?,
                 None => crate::onnx_transcribe::TranscribeConfig::default(),
             };
@@ -201,7 +201,7 @@ fn vision_preprocess_config(
     if spec.get("kind").and_then(|k| k.as_str()) != Some("vision") {
         return Ok(None);
     }
-    serde_yaml::from_value(spec.clone())
+    yaml_serde::from_value(spec.clone())
         .map(Some)
         .map_err(|e| format!("invalid metadata.preprocess (vision): {e}"))
 }
@@ -220,7 +220,7 @@ fn wrap_onnx_detect(
         .ok_or_else(|| {
             "detect task requires a `metadata.detect` block (num_classes at minimum)".to_string()
         })?;
-    let cfg: crate::onnx_detect::DetectConfig = serde_yaml::from_value(spec.clone())
+    let cfg: crate::onnx_detect::DetectConfig = yaml_serde::from_value(spec.clone())
         .map_err(|e| format!("invalid metadata.detect: {e}"))?;
     let mut backend = crate::onnx_detect::OnnxDetectBackend::new(inner, cfg)
         .map_err(|e| format!("detector init failed: {e}"))?;
@@ -249,7 +249,7 @@ fn maybe_wrap_onnx_preprocess(
     };
     match spec.get("kind").and_then(|k| k.as_str()) {
         Some("vision") => {
-            let cfg: crate::preprocess::vision::VisionConfig = serde_yaml::from_value(spec.clone())
+            let cfg: crate::preprocess::vision::VisionConfig = yaml_serde::from_value(spec.clone())
                 .map_err(|e| format!("invalid metadata.preprocess (vision): {e}"))?;
             let pre = crate::preprocess::VisionPreprocessor::new(cfg)
                 .map_err(|e| format!("vision preprocess init failed: {e}"))?;
@@ -261,7 +261,7 @@ fn maybe_wrap_onnx_preprocess(
         }
         Some("audio") => {
             let cfg: crate::preprocess::audio::AudioConfig =
-                serde_yaml::from_value(spec.clone())
+                yaml_serde::from_value(spec.clone())
                     .map_err(|e| format!("invalid metadata.preprocess (audio): {e}"))?;
             let pre = crate::preprocess::AudioPreprocessor::new(cfg)
                 .map_err(|e| format!("audio preprocess init failed: {e}"))?;

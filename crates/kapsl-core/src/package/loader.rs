@@ -94,7 +94,7 @@ pub struct Manifest {
     pub task: Option<String>,
 
     #[serde(default)]
-    pub metadata: Option<serde_yaml::Value>,
+    pub metadata: Option<yaml_serde::Value>,
 
     /// Hardware requirements for this model
     #[serde(default)]
@@ -128,7 +128,7 @@ pub enum LoaderError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("YAML parsing error: {0}")]
-    Yaml(#[from] serde_yaml::Error),
+    Yaml(#[from] yaml_serde::Error),
     #[error("JSON parsing error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("Manifest not found in package")]

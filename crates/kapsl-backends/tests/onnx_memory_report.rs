@@ -178,7 +178,7 @@ fn every_onnx_task_wrapper_forwards_planned_and_actual_memory() {
         &PreprocessBackend::new(Box::new(FixedMemoryEngine), Box::new(NoopPreprocessor)),
     );
     let detect_config: kapsl_backends::onnx_detect::DetectConfig =
-        serde_yaml::from_str("num_classes: 3").expect("detect config");
+        yaml_serde::from_str("num_classes: 3").expect("detect config");
     assert_forwards(
         "detect",
         &kapsl_backends::OnnxDetectBackend::new(Box::new(FixedMemoryEngine), detect_config)

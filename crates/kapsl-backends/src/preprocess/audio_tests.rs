@@ -255,7 +255,7 @@ fn derives_feature_length_from_emitted_time_axis() {
 
 #[test]
 fn audio_config_accepts_nemo_normalize_type_alias() {
-    let cfg: AudioConfig = serde_yaml::from_str(
+    let cfg: AudioConfig = yaml_serde::from_str(
         "normalize_type: per_feature\nlength_input: length\nlength_dtype: int32\n",
     )
     .unwrap();

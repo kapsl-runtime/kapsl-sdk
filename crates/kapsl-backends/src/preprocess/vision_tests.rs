@@ -195,9 +195,9 @@ fn bgr_channel_order_swaps_planes_and_keeps_mean_std_per_output_channel() {
 #[test]
 fn channel_order_defaults_to_rgb_and_parses_from_manifest_yaml() {
     assert_eq!(VisionConfig::default().channel_order, ChannelOrder::Rgb);
-    let cfg: VisionConfig = serde_yaml::from_str("channel_order: bgr").unwrap();
+    let cfg: VisionConfig = yaml_serde::from_str("channel_order: bgr").unwrap();
     assert_eq!(cfg.channel_order, ChannelOrder::Bgr);
-    let cfg: VisionConfig = serde_yaml::from_str("width: 8").unwrap();
+    let cfg: VisionConfig = yaml_serde::from_str("width: 8").unwrap();
     assert_eq!(cfg.channel_order, ChannelOrder::Rgb);
 }
 

@@ -536,7 +536,7 @@ mod tests {
 
     fn manifest_with_metadata(metadata: &str) -> Manifest {
         let mut manifest = default_manifest("model.onnx");
-        manifest.metadata = Some(serde_yaml::from_str(metadata).expect("parse metadata"));
+        manifest.metadata = Some(yaml_serde::from_str(metadata).expect("parse metadata"));
         manifest
     }
 
