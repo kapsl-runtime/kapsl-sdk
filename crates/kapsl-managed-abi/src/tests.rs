@@ -28,6 +28,7 @@ fn descriptor() -> Descriptor {
             concurrent_inference: true,
             openai_wire: false,
             kv_participation: false,
+            elastic_memory: false,
         },
         methods: [
             Method::Describe,
@@ -424,4 +425,187 @@ fn malformed_memory_reports_and_zero_batch_limits_fail_before_use() {
     assert!(Response::BatchingPolicy { policy }
         .validate_for(&Command::BatchingPolicy)
         .is_err());
+}
+
+fn elastic_descriptor() -> Descriptor {
+    let mut descriptor = descriptor();
+    descriptor.capabilities.elastic_memory = true;
+    descriptor
+        .methods
+        .extend([Method::MemoryDemand, Method::ResizeMemory]);
+    descriptor
+}
+
+#[test]
+fn elastic_memory_is_declared_with_both_of_its_methods() {
+    elastic_descriptor().validate().unwrap();
+    for method in [Method::MemoryDemand, Method::ResizeMemory] {
+        let mut candidate = elastic_descriptor();
+        candidate.methods.remove(&method);
+        assert!(candidate.validate().is_err(), "missing {method:?}");
+        let mut candidate = descriptor();
+        candidate.methods.insert(method);
+        assert!(candidate.validate().is_err(), "undeclared {method:?}");
+    }
+    for command in [
+        Command::MemoryDemand,
+        Command::ResizeMemory {
+            admission: model_grant(64),
+        },
+    ] {
+        command
+            .validate_capabilities(&elastic_descriptor())
+            .unwrap();
+        assert!(command.validate_capabilities(&descriptor()).is_err());
+    }
+}
+
+#[test]
+fn a_pack_without_elastic_memory_says_what_it_always_said() {
+    let described = serde_json::to_value(descriptor()).unwrap();
+    assert!(described["capabilities"].get("elastic_memory").is_none());
+    let read: Descriptor = serde_json::from_value(described).unwrap();
+    assert!(!read.capabilities.elastic_memory);
+    let described = serde_json::to_value(elastic_descriptor()).unwrap();
+    assert_eq!(described["capabilities"]["elastic_memory"], true);
+
+    let mut config = Initialize {
+        backend: "fake-managed".into(),
+        profile: "cpu".into(),
+        pack_version: "1.0.0".into(),
+        devices: vec![DeviceAssignment {
+            kind: "cpu".into(),
+            device_id: 0,
+        }],
+        manifest: serde_json::json!({}),
+        options: BTreeMap::new(),
+        kv_connection: None,
+        elastic_memory: false,
+    };
+    let sent = serde_json::to_value(&config).unwrap();
+    assert!(sent.get("elastic_memory").is_none());
+    assert!(
+        !serde_json::from_value::<Initialize>(sent)
+            .unwrap()
+            .elastic_memory
+    );
+
+    // It is turned on only for a pack that declares it.
+    config.elastic_memory = true;
+    let initialize = Command::Initialize { config };
+    initialize
+        .validate_capabilities(&elastic_descriptor())
+        .unwrap();
+    assert!(initialize
+        .validate_capabilities(&descriptor())
+        .unwrap_err()
+        .contains("elastic memory"));
+}
+
+fn elastic_allocation() -> ElasticAllocation {
+    ElasticAllocation {
+        allocation_id: "workspace".into(),
+        domain: kapsl_engine_api::MemoryDomain::Cuda { device_id: 0 },
+        steps: vec![64, 128, 512],
+        held: 64,
+        required: 64,
+        wanted: 512,
+    }
+}
+
+#[test]
+fn a_memory_demand_speaks_in_the_steps_of_its_allocations() {
+    let check = |allocations: Vec<ElasticAllocation>| {
+        Response::MemoryDemand { allocations }.validate_for(&Command::MemoryDemand)
+    };
+    check(vec![]).unwrap();
+    check(vec![elastic_allocation()]).unwrap();
+    assert!(check(vec![elastic_allocation(), elastic_allocation()]).is_err());
+    let broken: [fn(&mut ElasticAllocation); 9] = [
+        |row| row.allocation_id = " ".into(),
+        |row| row.steps.clear(),
+        |row| row.steps = vec![0, 64, 512],
+        |row| row.steps = vec![64, 64, 512],
+        |row| row.steps = vec![512, 128, 64],
+        |row| row.held = 65,
+        |row| row.wanted = 1024,
+        |row| row.required = 0,
+        |row| {
+            row.required = 512;
+            row.wanted = 128;
+        },
+    ];
+    for (position, change) in broken.iter().enumerate() {
+        let mut row = elastic_allocation();
+        change(&mut row);
+        assert!(check(vec![row]).is_err(), "case {position}");
+    }
+    assert!(Response::Ack.validate_for(&Command::MemoryDemand).is_err());
+}
+
+fn model_report(bytes: usize) -> MemoryReport {
+    MemoryReport::single(
+        "workspace",
+        kapsl_engine_api::MemoryDomain::Cuda { device_id: 0 },
+        kapsl_engine_api::MemoryAllocationClass::TransientWorkspace,
+        bytes,
+    )
+}
+
+fn model_grant(bytes: usize) -> Admission {
+    Admission {
+        grant_id: "grant-2".into(),
+        request_ids: vec![],
+        limits: model_report(bytes),
+    }
+}
+
+#[test]
+fn a_resized_model_stays_inside_its_new_grant() {
+    let resize = Command::ResizeMemory {
+        admission: model_grant(128),
+    };
+    for held in [64, 128] {
+        Response::Memory {
+            report: model_report(held),
+        }
+        .validate_for(&resize)
+        .unwrap();
+    }
+    assert!(Response::Memory {
+        report: model_report(129),
+    }
+    .validate_for(&resize)
+    .unwrap_err()
+    .contains("129 bytes"));
+    assert!(Response::Ack.validate_for(&resize).is_err());
+
+    // It is the model's grant, so it names no request.
+    let mut admission = model_grant(128);
+    admission.request_ids = vec![5];
+    assert!(Command::ResizeMemory { admission }.validate().is_err());
+}
+
+#[test]
+fn elastic_memory_messages_have_the_documented_json() {
+    assert_eq!(
+        serde_json::to_value(Command::MemoryDemand).unwrap(),
+        serde_json::json!({"method": "memory_demand"})
+    );
+    let sent = serde_json::to_value(Command::ResizeMemory {
+        admission: model_grant(128),
+    })
+    .unwrap();
+    assert_eq!(sent["method"], "resize_memory");
+    assert_eq!(sent["admission"]["grant_id"], "grant-2");
+    let answered = serde_json::to_value(Response::MemoryDemand {
+        allocations: vec![elastic_allocation()],
+    })
+    .unwrap();
+    assert_eq!(answered["kind"], "memory_demand");
+    assert_eq!(
+        answered["allocations"][0]["steps"],
+        serde_json::json!([64, 128, 512])
+    );
+    assert!(serde_json::from_value::<Response>(answered).is_ok());
 }

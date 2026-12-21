@@ -66,7 +66,8 @@ impl AdapterAbi {
 pub enum ExecutionMode {
     /// A library loaded into the engine process.
     Native,
-    /// An executable the engine starts as a child process.
+    /// An executable the engine starts as a child process, or inside a
+    /// container when the manifest has [`PackManifest::container`].
     Managed,
 }
 
@@ -151,6 +152,10 @@ pub struct Capabilities {
     /// Managed packs only: the adapter accepts OpenAI API requests unchanged.
     #[serde(default, skip_serializing_if = "is_false")]
     pub openai_wire: bool,
+    /// Managed packs only: a loaded model can give memory back, and take it
+    /// again, while it serves.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub elastic_memory: bool,
 }
 
 /// The accelerator policy the pack producer asserts.
@@ -223,6 +228,27 @@ pub struct Limits {
     pub replicas: Option<NonZeroU32>,
 }
 
+/// The image a managed pack's entrypoint runs in (Linux only). The engine
+/// starts and stops the container itself; the entrypoint stays a signed file
+/// of the pack, run inside the image with the installed pack mounted at its
+/// host path.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    /// An OCI image pinned by digest:
+    /// `[registry[:port]/]repository@sha256:<64 lower-case hex digits>`. A
+    /// tag is refused, alone or next to the digest: the engine never runs an
+    /// image by tag.
+    pub image: String,
+    /// The image's unpacked size. Installing the pack needs this much free
+    /// space next to `installed_bytes`.
+    pub image_bytes: u64,
+    /// Size of the container's `/dev/shm`; missing means the container
+    /// runtime's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_bytes: Option<u64>,
+}
+
 /// A license notice. One with a `path` is packaged and checksummed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -286,6 +312,9 @@ pub struct PackManifest {
     pub priority: i64,
     /// The native library or the managed executable, relative to the pack.
     pub entrypoint: String,
+    /// Managed packs on Linux only: run the entrypoint inside this image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
     pub installed_bytes: u64,
     /// How the archive is installed; missing means [`Installer::Extract`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
