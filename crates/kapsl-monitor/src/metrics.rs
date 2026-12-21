@@ -1,7 +1,5 @@
 //! Prometheus collector definitions and snapshot-to-metric mappings.
 
-use crate::legacy_names::{BACKEND_LABEL, LegacyNames};
-use prometheus::core::Collector;
 use prometheus::{
     GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, Registry,
 };
@@ -42,18 +40,8 @@ pub struct GpuDevicePoolOwnerMetrics {
     pub allocatable_bytes: u64,
 }
 
-/// The start of the names of the managed-backend series.
-const MANAGED_BACKEND_PREFIX: &str = "kapsl_managed_backend_";
-/// Until 0.3.2 these series existed for managed vLLM only, under this
-/// start of a name. That backend's series are still exported under it.
-const MANAGED_VLLM_PREFIX_OF_0_3_2: &str = "kapsl_managed_vllm_";
-/// The backend whose series the 0.3.2 names stood for.
-const VLLM_BACKEND: &str = "vllm";
-/// The start of the names of the session-pool series.
-const SESSION_POOL_PREFIX: &str = "kapsl_backend_session_pool_";
-/// Until 0.3.2 the session-pool series were named after ONNX Runtime. They
-/// are still exported under that name, for every backend.
-const SESSION_POOL_PREFIX_OF_0_3_2: &str = "kapsl_onnx_session_pool_";
+/// The label that names the backend pack a series belongs to.
+const BACKEND_LABEL: &str = "backend";
 
 /// Observability of a backend that runs as a managed server: the KV memory
 /// the engine grants it and the bridge that carries its requests. Kept
@@ -62,10 +50,6 @@ const SESSION_POOL_PREFIX_OF_0_3_2: &str = "kapsl_onnx_session_pool_";
 /// The first label of every series is `backend`, the id of the backend
 /// pack. The others are bounded runtime identities: model ID, replica ID,
 /// CUDA ordinal, bridge mode, and a fixed stage/error vocabulary.
-///
-/// The series of the backend called `vllm` are also exported as
-/// `kapsl_managed_vllm_*` without the `backend` label, as Kapsl 0.3.2 named
-/// them. That second name goes away in the release after this one.
 #[derive(Debug, Clone)]
 pub struct ManagedBackendMetrics {
     pub kv_requested_bytes: IntGaugeVec,
@@ -292,8 +276,6 @@ impl ManagedBackendMetrics {
         )
         .unwrap();
 
-        // Every series is also exported under its 0.3.2 name.
-        let mut mirrored: Vec<Box<dyn Collector>> = Vec::new();
         macro_rules! register {
             ($collector:ident) => {
                 registry
@@ -301,7 +283,6 @@ impl ManagedBackendMetrics {
                     .unwrap_or_else(|error| {
                         panic!("Failed to register {}: {error}", stringify!($collector))
                     });
-                mirrored.push(Box::new($collector.clone()));
             };
         }
         register!(kv_requested_bytes);
@@ -329,14 +310,6 @@ impl ManagedBackendMetrics {
         register!(bridge_open_connections);
         register!(bridge_cancellations_total);
         register!(bridge_upstream_errors_total);
-        registry
-            .register(Box::new(LegacyNames::new(
-                MANAGED_BACKEND_PREFIX,
-                MANAGED_VLLM_PREFIX_OF_0_3_2,
-                Some(VLLM_BACKEND),
-                mirrored,
-            )))
-            .expect("Failed to register the 0.3.2 names of the managed backend metrics");
 
         Self {
             kv_requested_bytes,
@@ -403,8 +376,6 @@ pub struct KapslMetrics {
     /// Per-model engine health: 0 = healthy, 1 = degraded, 2 = dead.
     pub engine_health: IntGaugeVec,
     /// The backend's pool of inference sessions, by `backend` and `model`.
-    /// Also exported as `kapsl_onnx_session_pool_*` by `model` alone, as
-    /// Kapsl 0.3.2 named these series, for one more release.
     pub session_pool_total: IntGaugeVec,
     pub session_pool_idle: IntGaugeVec,
     pub session_pool_waits_total: IntGaugeVec,
@@ -905,19 +876,6 @@ impl KapslMetrics {
         registry
             .register(Box::new(session_pool_wait_seconds_total.clone()))
             .expect("Failed to register session_pool_wait_seconds_total");
-        registry
-            .register(Box::new(LegacyNames::new(
-                SESSION_POOL_PREFIX,
-                SESSION_POOL_PREFIX_OF_0_3_2,
-                None,
-                vec![
-                    Box::new(session_pool_total.clone()),
-                    Box::new(session_pool_idle.clone()),
-                    Box::new(session_pool_waits_total.clone()),
-                    Box::new(session_pool_wait_seconds_total.clone()),
-                ],
-            )))
-            .expect("Failed to register the 0.3.2 names of the session-pool metrics");
         registry
             .register(Box::new(device_memory_budget_bytes.clone()))
             .expect("Failed to register device_memory_budget_bytes");
