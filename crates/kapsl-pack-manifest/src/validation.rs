@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use crate::{AcceleratorProfile, BackendIndex, ExecutionMode, Installer, PackManifest};
-use crate::{RUNTIME_ABI, SCHEMA_VERSION};
+use crate::{AcceleratorProfile, BackendIndex, ExecutionMode, Installer, KvMode, PackManifest};
+use crate::{BACKEND_DEVICE_ALLOCATION, RUNTIME_ABI, SCHEMA_VERSION};
 
 /// One broken rule.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -223,9 +223,28 @@ pub(crate) fn pack(pack: &PackManifest, prefix: &str, list: &mut Vec<ValidationE
                 "only a managed pack may accept OpenAI API requests unchanged",
             );
             errors.check(
-                pack.accelerator_profile == AcceleratorProfile::Cpu || governed,
+                !capabilities.elastic_memory,
+                "capabilities.elastic_memory",
+                "only a managed pack may have elastic memory",
+            );
+            // A native accelerator pack's device memory comes from the
+            // host's governed allocator, or the pack allocates it itself
+            // and says so. Either way it reports every allocation.
+            let owns_device_memory =
+                behavior.device_allocation.as_deref() == Some(BACKEND_DEVICE_ALLOCATION);
+            errors.check(
+                pack.accelerator_profile == AcceleratorProfile::Cpu
+                    || governed
+                    || owns_device_memory,
                 "capabilities.governed_device_allocator",
-                "a native accelerator pack must use the governed device allocator",
+                "a native accelerator pack must use the governed device allocator, or \
+                 declare memory_behavior.device_allocation \"backend\"",
+            );
+            errors.check(
+                !(governed && owns_device_memory),
+                "memory_behavior.device_allocation",
+                "a pack that uses the governed device allocator does not allocate its \
+                 device memory itself",
             );
         }
         ExecutionMode::Managed => {
@@ -240,6 +259,51 @@ pub(crate) fn pack(pack: &PackManifest, prefix: &str, list: &mut Vec<ValidationE
                 "a managed pack cannot use a scoped device allocator",
             );
         }
+    }
+
+    // Container.
+    if let Some(container) = &pack.container {
+        errors.check(
+            is_pinned_image(&container.image),
+            "container.image",
+            PINNED_IMAGE_RULE,
+        );
+        errors.check(
+            container.image_bytes >= 1,
+            "container.image_bytes",
+            "must be at least 1",
+        );
+        errors.check(
+            container.shm_bytes != Some(0),
+            "container.shm_bytes",
+            "must be at least 1",
+        );
+        errors.check(
+            pack.execution_mode == ExecutionMode::Managed,
+            "container",
+            "only a managed pack runs in a container",
+        );
+        errors.check(
+            pack.platform.starts_with("linux-"),
+            "platform",
+            "a container pack runs on Linux only",
+        );
+        // The image brings the backend's userland; nothing runs on the host
+        // first.
+        errors.check(
+            !matches!(pack.installer, Some(Installer::Bootstrap { .. })),
+            "installer",
+            "a container pack installs by extracting; it has no bootstrap installer",
+        );
+        // Whether the KV pool's memory handles reach a process in a
+        // container is not verified yet, so a container pack does not take
+        // part.
+        errors.check(
+            !capabilities.kv_participation && pack.kv_mode != Some(KvMode::SharedPool),
+            "capabilities.kv_participation",
+            "a container pack cannot take part in the engine's KV memory yet \
+             (kv_participation, kv_mode \"shared_pool\")",
+        );
     }
 
     // Installed files.
@@ -414,6 +478,62 @@ fn is_trimmed_line(value: &str) -> bool {
     !value.is_empty()
         && value.trim() == value
         && !value.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
+const PINNED_IMAGE_RULE: &str = "must be an image pinned by digest, \
+     [registry[:port]/]repository@sha256:<64 lower-case hex digits>, with no tag";
+
+/// `^([A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?/)?<component>(/<component>)*@sha256:[0-9a-f]{64}$`,
+/// at most 512 characters, where a component is
+/// `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`.
+fn is_pinned_image(value: &str) -> bool {
+    let Some((name, digest)) = value.split_once('@') else {
+        return false;
+    };
+    let digest_ok = digest.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    let components: Vec<&str> = name.split('/').collect();
+    let Some((first, rest)) = components.split_first() else {
+        return false;
+    };
+    let first_ok = is_image_component(first) || (!rest.is_empty() && is_registry(first));
+    value.len() <= 512 && digest_ok && first_ok && rest.iter().all(|c| is_image_component(c))
+}
+
+/// `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`
+fn is_image_component(value: &str) -> bool {
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = value.as_bytes();
+    if !bytes.first().is_some_and(|&b| alnum(b)) || !bytes.last().is_some_and(|&b| alnum(b)) {
+        return false;
+    }
+    // Every run between two alphanumeric runs is a separator.
+    value
+        .split(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .filter(|separator| !separator.is_empty())
+        .all(|separator| {
+            matches!(separator, "." | "_" | "__") || separator.bytes().all(|b| b == b'-')
+        })
+}
+
+/// `[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?`
+fn is_registry(value: &str) -> bool {
+    let (host, port) = match value.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (value, None),
+    };
+    let mut chars = host.chars();
+    let host_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    let port_ok = match port {
+        Some(port) => !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()),
+        None => true,
+    };
+    host_ok && port_ok
 }
 
 fn is_hex_digest(value: &str) -> bool {

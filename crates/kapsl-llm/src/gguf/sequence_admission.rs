@@ -6,7 +6,8 @@
 //! engine request identity.
 
 use kapsl_engine_api::{
-    CancellationToken, EngineError, RequestMemoryAdmission, RequestMemoryAdmissionGuard,
+    CancellationToken, EngineError, GenerationOutcome, RequestMemoryAdmission,
+    RequestMemoryAdmissionGuard,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -114,6 +115,14 @@ impl RequestGuard {
         self.cancellation
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// Tell the caller how the generation ended. Call this before the terminal
+    /// response, which is when the caller reads it.
+    pub fn report_generation(&self, outcome: GenerationOutcome) {
+        if let Some(request) = self.cancellation.as_ref() {
+            request.report_generation(outcome);
+        }
     }
 }
 

@@ -41,7 +41,8 @@ fn read(manifest_bytes: &[u8], verified_index_bytes: &[u8]) -> Result<(), Manife
 - `validate` checks what the types cannot: id and value patterns, unique
   lists, relative paths, digests, the native and managed transport rules, and
   the cross-field rules (entrypoint and licenses checksummed, `files_blake3`
-  matching `files`, a native accelerator pack using the governed allocator,
+  matching `files`, a native accelerator pack using the governed allocator
+  or declaring `memory_behavior.device_allocation: "backend"`,
   and so on). For an index it also refuses duplicate packs and an id or alias
   that names two backends.
 - Not checked here: that `settings_schema` is itself a valid JSON Schema. It

@@ -301,18 +301,9 @@ pub struct KvProvisioningGrant {
 
 impl KvProvisioningGrant {
     pub fn validate(&self) -> Result<(), KvContractError> {
-        let digest = self
-            .geometry_digest
-            .strip_prefix("sha256:")
-            .filter(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            });
         if self.token.trim().is_empty()
             || self.token.len() > 256
-            || digest.is_none()
+            || !is_canonical_sha256_digest(&self.geometry_digest)
             || self.authority_generation == 0
             || self.expires_at_unix_ms == 0
         {
@@ -322,6 +313,16 @@ impl KvProvisioningGrant {
         }
         Ok(())
     }
+}
+
+/// Whether `value` is `sha256:` followed by 64 lowercase hex digits.
+pub(crate) fn is_canonical_sha256_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 impl KvAdapterProfile {

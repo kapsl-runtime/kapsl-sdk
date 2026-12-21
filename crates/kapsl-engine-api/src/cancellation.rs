@@ -1,6 +1,8 @@
 //! Cooperative cancellation of a request: the token a caller cancels and
-//! the future an engine waits on.
+//! the future an engine waits on. The token is the one handle both sides of a
+//! running request share, so it also carries the generation's outcome back.
 
+use crate::GenerationOutcome;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,6 +14,7 @@ struct CancellationState {
     cancelled: AtomicBool,
     next_waiter_id: AtomicU64,
     waiters: Mutex<Vec<(u64, Waker)>>,
+    generation: Mutex<Option<GenerationOutcome>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +46,27 @@ impl CancellationToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.state.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Report how the request's generation ended. The backend calls this
+    /// before it returns the result or ends the stream; a request that runs
+    /// again on another replica replaces the earlier report.
+    pub fn report_generation(&self, outcome: GenerationOutcome) {
+        *self
+            .state
+            .generation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+    }
+
+    /// How the generation ended, or `None` while it runs, after a failure, and
+    /// for a backend that does not report it.
+    pub fn generation(&self) -> Option<GenerationOutcome> {
+        *self
+            .state
+            .generation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Wait until cancellation without polling or retaining a dropped task.
