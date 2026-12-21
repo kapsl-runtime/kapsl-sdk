@@ -60,9 +60,37 @@ pub enum KvControlRequest {
         participant_id: String,
         request: KvResizeAckRequest,
     },
+    /// Ask the host to set memory aside for a KV backing before the
+    /// participant that will own it registers (ABI 1.7).
+    ReserveProvisional {
+        request: KvProvisionalGrantRequest,
+    },
+    /// Give back the provisional grants of one participant base that no
+    /// registration has consumed (ABI 1.7).
+    CancelProvisional {
+        participant_base: String,
+    },
+    /// Ask how many blocks of `bytes_per_block` the sizes of a pool that
+    /// resizes live in `memory_domains` must be a multiple of (ABI 1.7). A
+    /// launcher asks before it sizes the candidates of an elastic
+    /// provisional grant.
+    LiveResizeAlignment {
+        memory_domains: BTreeSet<KvMemoryDomain>,
+        bytes_per_block: u64,
+    },
 }
 
 impl KvControlRequest {
+    /// The oldest version a participant must speak to send this request.
+    pub fn minimum_abi_version(&self) -> KvAbiVersion {
+        match self {
+            Self::ReserveProvisional { .. }
+            | Self::CancelProvisional { .. }
+            | Self::LiveResizeAlignment { .. } => KV_PROVISIONAL_GRANT_ABI_VERSION,
+            _ => KvAbiVersion::new(KAPSL_KV_ABI_VERSION.major, 0),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), KvContractError> {
         match self {
             Self::Register { registration } => registration.validate(),
@@ -149,6 +177,26 @@ impl KvControlRequest {
                 validate_participant_id(participant_id)?;
                 request.validate()
             }
+            Self::ReserveProvisional { request } => request.validate(),
+            Self::CancelProvisional { participant_base } => {
+                if participant_base.trim().is_empty() || participant_base.contains(':') {
+                    return Err(KvContractError::invalid_request(
+                        "participant_base must be non-empty without ':'",
+                    ));
+                }
+                Ok(())
+            }
+            Self::LiveResizeAlignment {
+                memory_domains,
+                bytes_per_block,
+            } => {
+                if memory_domains.is_empty() || *bytes_per_block == 0 {
+                    return Err(KvContractError::invalid_request(
+                        "live resize alignment needs memory domains and a block size",
+                    ));
+                }
+                memory_domains.iter().try_for_each(KvMemoryDomain::validate)
+            }
         }
     }
 }
@@ -186,6 +234,14 @@ pub enum KvControlResponse {
         operations: Vec<KvPoolResizeOperation>,
     },
     Ack,
+    /// The answer to `reserve_provisional`.
+    ProvisionalGrant {
+        grant: KvProvisionalGrant,
+    },
+    /// The answer to `live_resize_alignment`.
+    LiveResizeAlignment {
+        block_count: u64,
+    },
     Error {
         error: KvContractError,
     },
@@ -216,6 +272,15 @@ pub fn dispatch_control_request(
             host: KAPSL_KV_ABI_VERSION,
             participant: envelope.abi_version,
         })
+    } else if !envelope
+        .abi_version
+        .accepts(envelope.request.minimum_abi_version())
+    {
+        Err(KvContractError::invalid_request(format!(
+            "this operation requires KV ABI {}.{} or later",
+            envelope.request.minimum_abi_version().major,
+            envelope.request.minimum_abi_version().minor
+        )))
     } else if let Err(error) = envelope.request.validate() {
         Err(error)
     } else {
@@ -287,6 +352,35 @@ pub fn dispatch_control_request(
             } => coordinator
                 .ack_resize(&participant_id, &request)
                 .map(|()| KvControlResponse::Ack),
+            KvControlRequest::ReserveProvisional { request } => {
+                coordinator.reserve_provisional(&request).and_then(|grant| {
+                    grant.validate()?;
+                    if grant.selected_candidate_index as usize >= request.candidates.len() {
+                        return Err(KvContractError::Internal {
+                            message: "the host selected a candidate the request does not have"
+                                .to_string(),
+                        });
+                    }
+                    Ok(KvControlResponse::ProvisionalGrant { grant })
+                })
+            }
+            KvControlRequest::CancelProvisional { participant_base } => coordinator
+                .cancel_provisional(&participant_base)
+                .map(|()| KvControlResponse::Ack),
+            KvControlRequest::LiveResizeAlignment {
+                memory_domains,
+                bytes_per_block,
+            } => coordinator
+                .live_resize_alignment(&memory_domains, bytes_per_block)
+                .and_then(|block_count| {
+                    if block_count == 0 {
+                        return Err(KvContractError::Internal {
+                            message: "the host answered a live resize alignment of zero blocks"
+                                .to_string(),
+                        });
+                    }
+                    Ok(KvControlResponse::LiveResizeAlignment { block_count })
+                }),
         }
     }
     .unwrap_or_else(|error| KvControlResponse::Error { error });

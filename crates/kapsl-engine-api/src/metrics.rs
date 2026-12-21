@@ -89,3 +89,42 @@ impl Default for EngineMetrics {
         Self::new()
     }
 }
+
+/// How busy a backend's pool of inference sessions is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SessionPoolMetrics {
+    /// Sessions in the pool.
+    pub total: usize,
+    /// Sessions that serve no request at the moment.
+    pub idle: usize,
+    /// Requests that had to wait for a session.
+    pub waits_total: u64,
+    /// How long those requests waited, in seconds.
+    pub wait_seconds_total: f64,
+}
+
+impl EngineMetrics {
+    /// The backend's pool of inference sessions. All zero for a backend
+    /// that has none.
+    ///
+    /// The fields behind it are called `onnx_session_pool_*`, after the first
+    /// backend that had such a pool. They keep those names, which are also
+    /// the JSON keys a backend pack reports them under. Code that serves any
+    /// backend reads and writes the figures here.
+    pub fn session_pool(&self) -> SessionPoolMetrics {
+        SessionPoolMetrics {
+            total: self.onnx_session_pool_total,
+            idle: self.onnx_session_pool_idle,
+            waits_total: self.onnx_session_pool_waits_total,
+            wait_seconds_total: self.onnx_session_pool_wait_seconds_total,
+        }
+    }
+
+    /// Set the figures of the backend's pool of inference sessions.
+    pub fn set_session_pool(&mut self, pool: SessionPoolMetrics) {
+        self.onnx_session_pool_total = pool.total;
+        self.onnx_session_pool_idle = pool.idle;
+        self.onnx_session_pool_waits_total = pool.waits_total;
+        self.onnx_session_pool_wait_seconds_total = pool.wait_seconds_total;
+    }
+}

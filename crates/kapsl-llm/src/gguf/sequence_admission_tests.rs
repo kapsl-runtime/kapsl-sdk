@@ -171,3 +171,27 @@ fn cancellation_during_binding_releases_both_guards_before_compute() {
     ));
     assert_eq!(leases.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn a_finished_generation_is_reported_on_the_request_it_belongs_to() {
+    use kapsl_engine_api::GenerationFinishReason;
+
+    let slots = Arc::new(Mutex::new(HashMap::new()));
+    let first = admission(&slots, 101);
+    let second = admission(&slots, 202);
+    let guard1 = first.acquire(0).unwrap();
+    let _guard2 = second.acquire(1).unwrap();
+
+    let outcome = GenerationOutcome::new(GenerationFinishReason::Length, 12, 8);
+    guard1.report_generation(outcome);
+    drop(guard1);
+
+    let generation = |admission: &RequestAdmission| {
+        admission
+            .cancellation
+            .as_ref()
+            .and_then(CancellationToken::generation)
+    };
+    assert_eq!(generation(&first), Some(outcome));
+    assert_eq!(generation(&second), None);
+}

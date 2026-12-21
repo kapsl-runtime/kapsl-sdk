@@ -2,7 +2,7 @@
 name = "kapsl-engine-api"
 # Its own version: 0.3.1 adds Priority and ReplicaScheduler, which the
 # transport crates require, without bumping every workspace-versioned crate.
-version = "0.3.1"
+version = "0.3.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

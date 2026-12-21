@@ -50,6 +50,7 @@ mod range_allocator;
 #[cfg(feature = "cuda")]
 #[path = "gpu_arena/snapshot.rs"]
 mod snapshot;
+pub use crate::pool_backend::PoolBackend;
 #[cfg(feature = "cuda")]
 pub use arena::*;
 #[cfg(feature = "cuda")]

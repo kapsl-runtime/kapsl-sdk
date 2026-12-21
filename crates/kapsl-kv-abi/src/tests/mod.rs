@@ -1,5 +1,6 @@
 use super::*;
 
+mod provisional;
 mod striped;
 
 fn cuda_domains() -> Vec<KvMemoryDomain> {

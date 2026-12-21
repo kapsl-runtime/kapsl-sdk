@@ -15,7 +15,9 @@ use kapsl_engine_api::{
 #[cfg(feature = "gguf")]
 use kapsl_engine_api::{RequestMemoryAdmission, TensorDtype};
 #[cfg(feature = "gguf-cuda-shared-kv")]
-use kapsl_hal::gpu_arena::{GpuDevicePool, GpuPoolHandle, PoolAllocationClass, PoolOwner};
+use kapsl_hal::gpu_arena::{
+    GpuDevicePool, GpuPoolHandle, PoolAllocationClass, PoolBackend, PoolOwner,
+};
 #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
 use kapsl_kv_abi::{KvBackendCapabilities, KvTopology};
 #[cfg(feature = "gguf")]
@@ -24,6 +26,10 @@ use std::path::Path;
 #[cfg(feature = "gguf")]
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
+
+/// The name of the label this backend's allocations carry in the runtime's
+/// device pool.
+pub const GGUF_POOL_BACKEND: &str = "gguf";
 
 #[cfg(feature = "gguf")]
 #[path = "backend/config.rs"]
@@ -34,6 +40,9 @@ mod device_placement;
 #[cfg(feature = "gguf")]
 #[path = "backend/engine_impl.rs"]
 mod engine_impl;
+#[cfg(feature = "gguf")]
+#[path = "backend/external_device.rs"]
+mod external_device;
 #[cfg(any(feature = "gguf-cuda-shared-kv", feature = "gguf-external-kv"))]
 #[path = "backend/external_pool.rs"]
 mod external_pool;
@@ -73,6 +82,8 @@ mod text;
 #[cfg(feature = "gguf")]
 #[path = "backend/timing.rs"]
 mod timing;
+#[cfg(feature = "gguf")]
+pub use external_device::{GgufExternalDevice, GgufExternalDeviceFactory};
 #[cfg(feature = "gguf")]
 #[path = "backend/weights.rs"]
 mod weights;
@@ -163,6 +174,8 @@ impl GgufKvPath {
 pub struct GgufBackend {
     #[cfg(feature = "gguf")]
     inner: Option<GgufInner>,
+    #[cfg(feature = "gguf")]
+    weight_source: GgufWeightSource,
     metrics: Arc<Mutex<EngineMetrics>>,
     #[cfg(feature = "gguf")]
     device_id: usize,
@@ -218,6 +231,8 @@ impl GgufBackend {
         Self {
             #[cfg(feature = "gguf")]
             inner: None,
+            #[cfg(feature = "gguf")]
+            weight_source: GgufWeightSource::Shared,
             metrics: Arc::new(Mutex::new(EngineMetrics::new())),
             #[cfg(feature = "gguf")]
             device_id: 0,
@@ -244,6 +259,25 @@ impl GgufBackend {
         }
     }
 
+    /// Load this replica's weights on an owner-bound ggml device. This can
+    /// be combined with an external KV pool before loading the model.
+    #[cfg(feature = "gguf")]
+    pub fn with_external_device_factory(
+        mut self,
+        factory: GgufExternalDeviceFactory,
+    ) -> Result<Self, EngineError> {
+        if self.inner.is_some() {
+            return Err(EngineError::backend(
+                "cannot change the device of a loaded GGUF model",
+            ));
+        }
+        self.weight_source = GgufWeightSource::External {
+            owner: self.instance_id,
+            factory,
+        };
+        Ok(self)
+    }
+
     pub fn new_on_device(device_id: usize) -> Self {
         #[cfg(not(feature = "gguf"))]
         let _ = device_id;
@@ -259,6 +293,8 @@ impl GgufBackend {
         Self {
             #[cfg(feature = "gguf")]
             inner: None,
+            #[cfg(feature = "gguf")]
+            weight_source: GgufWeightSource::Shared,
             metrics: Arc::new(Mutex::new(EngineMetrics::new())),
             device_id,
             #[cfg(feature = "gguf")]
@@ -298,7 +334,12 @@ impl GgufBackend {
         let mut backend = Self::new_cuda_shared_kv(device_id, None);
         backend.device_pool = Some((
             device_pool,
-            PoolOwner::gguf(model_id, replica_id, PoolAllocationClass::KvCache),
+            PoolOwner::new(
+                PoolBackend::from_static(GGUF_POOL_BACKEND),
+                model_id,
+                replica_id,
+                PoolAllocationClass::KvCache,
+            ),
         ));
         backend
     }

@@ -6,7 +6,7 @@ use crate::gguf_backend::{
     GgufStopFilter, PendingPrefill, PendingPrefillCopy,
 };
 use crate::gguf_sequence_admission::RequestGuard;
-use kapsl_engine_api::{EngineError, EngineMetrics};
+use kapsl_engine_api::{EngineError, EngineMetrics, GenerationFinishReason, GenerationOutcome};
 use llama_cpp_2::token::LlamaToken;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,24 @@ pub(super) fn release_sequence_slot(
         let _ = ctx.clear_kv_cache_seq(Some(seq_id_u32), None, None);
     }
     available_ids.push(seq_id);
+}
+
+/// Report a finished generation to the caller. Goes before the request's guard
+/// is dropped and before its terminal response.
+#[cfg(feature = "gguf")]
+pub(super) fn report_generation(
+    memory_guard: Option<&RequestGuard>,
+    finish_reason: GenerationFinishReason,
+    prompt_tokens: usize,
+    completion_tokens: usize,
+) {
+    if let Some(guard) = memory_guard {
+        guard.report_generation(GenerationOutcome::new(
+            finish_reason,
+            prompt_tokens as u64,
+            completion_tokens as u64,
+        ));
+    }
 }
 
 #[cfg(feature = "gguf")]
@@ -69,11 +87,18 @@ pub(super) fn finish_or_activate_prefilled_sequence(
     }
     let mut output = Vec::with_capacity((max_tokens.max(0) as usize).saturating_mul(4));
     let mut stop_filter = GgufStopFilter::new();
+    let prompt_tokens = prompt_len.max(0) as usize;
 
     if max_tokens <= 0 || (end_tokens.contains(first_tok) && min_tokens <= 0) {
+        let finish_reason = if max_tokens <= 0 {
+            GenerationFinishReason::Length
+        } else {
+            GenerationFinishReason::Stop
+        };
         release_sequence_slot(ctx, available_ids, seq_id);
+        report_generation(memory_guard.as_ref(), finish_reason, prompt_tokens, 0);
         drop(memory_guard);
-        record_gguf_token_metrics(metrics, prompt_len.max(0) as usize, 0);
+        record_gguf_token_metrics(metrics, prompt_tokens, 0);
         response.finish(output);
         return;
     }
@@ -92,8 +117,14 @@ pub(super) fn finish_or_activate_prefilled_sequence(
         GgufEmitResult::Continue => {}
         GgufEmitResult::Stopped => {
             release_sequence_slot(ctx, available_ids, seq_id);
+            report_generation(
+                memory_guard.as_ref(),
+                GenerationFinishReason::Stop,
+                prompt_tokens,
+                1,
+            );
             drop(memory_guard);
-            record_gguf_token_metrics(metrics, prompt_len.max(0) as usize, 1);
+            record_gguf_token_metrics(metrics, prompt_tokens, 1);
             response.finish(output);
             return;
         }
@@ -111,14 +142,20 @@ pub(super) fn finish_or_activate_prefilled_sequence(
             return;
         }
         release_sequence_slot(ctx, available_ids, seq_id);
+        report_generation(
+            memory_guard.as_ref(),
+            GenerationFinishReason::Length,
+            prompt_tokens,
+            1,
+        );
         drop(memory_guard);
-        record_gguf_token_metrics(metrics, prompt_len.max(0) as usize, 1);
+        record_gguf_token_metrics(metrics, prompt_tokens, 1);
         response.finish(output);
     } else {
         active.push(ActiveSeq {
             seq_id,
             pos: prompt_len,
-            prompt_tokens: prompt_len.max(0) as usize,
+            prompt_tokens,
             n_generated: 1,
             max_tokens,
             min_tokens,
@@ -127,6 +164,7 @@ pub(super) fn finish_or_activate_prefilled_sequence(
             output,
             stop_filter,
             response,
+            finish_reason: GenerationFinishReason::Stop,
             error: None,
             session_id,
             absorbed,
