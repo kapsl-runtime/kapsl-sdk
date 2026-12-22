@@ -46,8 +46,12 @@ memory, reporting and shutdown methods must all be present. Optional batching,
 streaming, cancellation, KV and elastic memory methods must agree exactly with
 capabilities.
 Streaming requires cancellation. An advertised method returning `unsupported`
-is a conformance failure. An unsupported explicit backend pin fails selection;
-the host never substitutes another adapter or embedded backend.
+is a conformance failure, with one exception: `kv_topology`. A backend whose KV
+pool is opaque to the engine, or whose KV participant registers the layout
+itself over the KV connection, has no layout to give and returns
+`unsupported`; the host reads that as no topology. An unsupported explicit
+backend pin fails selection; the host never substitutes another adapter or
+embedded backend.
 
 The descriptor is an assertion to verify, not qualification by itself. Host
 tests must load the actual adapter process and exercise every advertised
@@ -63,6 +67,9 @@ spawn → describe → initialize → planned_memory → admit → load → infe
                                                         └─ unload ─┘
                                       any state → shutdown → process exit
 ```
+
+The host starts the adapter process in a working directory of its own for each
+model replica (mode 0700 on Unix). The adapter may write there.
 
 `initialize` binds the signed backend/profile/version, assigned devices,
 manifest and opaque adapter options. It may prepare control state but must not
@@ -99,13 +106,15 @@ protocol. Oversized tensor messages fail explicitly; they are not silently
 split or routed through another backend.
 
 Each infer/stream operation carries a request ID and engine-issued admission
-grant. A batch grant lists exactly its distinct request IDs. Model grants have
-no request IDs. Grants contain per-allocation limits; only the engine may mint,
-resize, transfer or release them. The adapter must reject missing or mismatched
-grants and remain within admitted limits. Planned/live/request reports retain
-allocation identities and domains. Engine accounting and observed process/device
-usage remain authoritative; an adapter reporting fewer bytes does not free an
-allocation or an IPC mapping.
+grant. A batch grant lists exactly its distinct request IDs, and names each
+allocation `<request ID>/<allocation ID>`, so that the allocations of two
+requests stay apart. Model grants have no request IDs. Grants contain
+per-allocation limits; only the engine may mint, resize, transfer or release
+them. The adapter must reject missing or mismatched grants and remain within
+admitted limits. Planned/live/request reports retain allocation identities and
+domains. Engine accounting and observed process/device usage remain
+authoritative; an adapter reporting fewer bytes does not free an allocation or
+an IPC mapping.
 
 ### Elastic memory
 
@@ -153,6 +162,8 @@ concurrently even for adapters that serialize inference.
 and returns `cancelled` only after that work is quiescent. Each original
 operation must also produce its terminal response; cancellation acknowledgment
 does not authorize the host to discard or release another request's resources.
+A cancelled stream ends with the code `cancelled`, in the failure of its
+`stream_end` once a chunk was sent; the conformance kit accepts no other end.
 Cancelling an already completed request is idempotent. An unknown/foreign ID
 fails, and no new allocation may be attributed to cancelled work.
 
