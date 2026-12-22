@@ -49,6 +49,11 @@ jobs:
           python3 scripts/test_release_plan.py
           python3 scripts/release_plan.py validate
 
+      - name: Check that the contracts depend only on contracts
+        run: |
+          python3 scripts/test_check_contracts.py
+          python3 scripts/check_contracts.py
+
       - name: Lint SDK workspace
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

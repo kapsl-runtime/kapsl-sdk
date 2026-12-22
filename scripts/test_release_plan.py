@@ -2,6 +2,7 @@
 """Tests for the release planner behind .github/workflows/publish.yml."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -104,6 +105,88 @@ class DecideTests(unittest.TestCase):
     def test_requested_package_must_have_an_unpublished_version(self):
         with self.assertRaisesRegex(ReleaseError, "already on crates.io"):
             self.decide({"1.0.0"}, requested={"hal"})
+
+
+class ChangedSinceTests(unittest.TestCase):
+    """`changed_since` against a real repository."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.git("init", "--quiet")
+        self.write("crates/api/src/lib.rs", "pub fn api() {}\n")
+        self.write("crates/api/Cargo.toml", "[package]\nname = \"api\"\n")
+        self.write("crates/hal/src/lib.rs", "pub fn hal() {}\n")
+        self.write("crates/hal/Cargo.toml", self.hal_manifest("../api"))
+        self.commit()
+        self.git("tag", "api-v1.0.0")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def git(self, *args):
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+
+    def write(self, path, text):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "change")
+
+    @staticmethod
+    def hal_manifest(api_path, version="1.0.0"):
+        return (
+            '[package]\nname = "hal"\n'
+            f'[dependencies]\napi = {{ version = "{version}", path = "{api_path}" }}\n'
+            f'[target.\'cfg(unix)\'.dev-dependencies]\napi = {{ path = "{api_path}" }}\n'
+        )
+
+    def changed(self, *paths):
+        return rp.changed_since("api-v1.0.0", list(paths), root=self.root)
+
+    def move_api(self):
+        (self.root / "crates/contracts").mkdir()
+        self.git("mv", "crates/api", "crates/contracts/api")
+        self.commit()
+
+    def test_a_crate_whose_folder_only_moved_did_not_change(self):
+        self.move_api()
+        self.assertFalse(self.changed("crates/contracts/api"))
+
+    def test_a_crate_whose_dependency_moved_did_not_change(self):
+        self.move_api()
+        self.write("crates/hal/Cargo.toml", self.hal_manifest("../contracts/api"))
+        self.commit()
+        self.assertFalse(self.changed("crates/hal"))
+        self.write("crates/hal/Cargo.toml", self.hal_manifest("../contracts/api", version="1.1.0"))
+        self.commit()
+        self.assertTrue(self.changed("crates/hal"))
+
+    def test_an_edit_after_a_move_is_a_change(self):
+        self.move_api()
+        self.write("crates/contracts/api/src/lib.rs", "pub fn api2() {}\n")
+        self.commit()
+        self.assertTrue(self.changed("crates/contracts/api"))
+
+    def test_edits_and_removals_in_place_are_changes(self):
+        self.assertFalse(self.changed("crates/api"))
+        (self.root / "crates/api/src/lib.rs").unlink()
+        self.commit()
+        self.assertTrue(self.changed("crates/api"))
+        self.assertFalse(self.changed("crates/hal"))
+
+    def test_a_file_moved_into_another_crate_changes_both(self):
+        self.git("mv", "crates/hal/src/lib.rs", "crates/api/src/hal.rs")
+        self.commit()
+        self.assertTrue(self.changed("crates/api"))
+        self.assertTrue(self.changed("crates/hal"))
 
 
 class OrderTests(unittest.TestCase):

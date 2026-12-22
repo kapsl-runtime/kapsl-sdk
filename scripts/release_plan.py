@@ -29,7 +29,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / ".github" / "release-packages.toml"
@@ -339,7 +339,81 @@ def baseline_tag(name: str, tags: list[str], published: set[str]) -> str | None:
 
 
 def changed_since(tag: str, paths: list[str], root: Path = ROOT) -> bool:
-    return bool(git("diff", "--name-only", tag, "HEAD", "--", *paths, root=root).strip())
+    """Whether anything under `paths` changed since `tag`.
+
+    A file that only moved together with its folder, unchanged and at the same
+    place inside it, is not a change, and neither is a Cargo.toml that changed
+    only in the paths of its dependencies: moving a crate's folder does not
+    change what a crate ships.
+    """
+    watched = [PurePosixPath(path) for path in paths]
+
+    def inside(path: PurePosixPath) -> PurePosixPath | None:
+        return next((base for base in watched if path == base or base in path.parents), None)
+
+    fields = git("diff", "--name-status", "-z", "--find-renames=100%", tag, "HEAD", root=root).split("\0")
+    position = 0
+    while position + 1 < len(fields):
+        status = fields[position]
+        if status.startswith("R"):
+            old, new = PurePosixPath(fields[position + 1]), PurePosixPath(fields[position + 2])
+            position += 3
+            base = inside(new)
+            if base is not None and status == "R100" and moved_with_its_folder(old, new, base):
+                continue
+            if base is not None or inside(old) is not None:
+                return True
+        else:
+            position += 2
+            path = PurePosixPath(fields[position - 1])
+            if inside(path) is None:
+                continue
+            if status == "M" and path.name == "Cargo.toml" and only_paths_changed(tag, path, root):
+                continue
+            return True
+    return False
+
+
+DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def only_paths_changed(tag: str, manifest: PurePosixPath, root: Path) -> bool:
+    """Whether `manifest` changed since `tag` only in the `path` of dependencies,
+    which cargo replaces with their version when it packages the crate."""
+    try:
+        before, after = (
+            tomllib.loads(git("show", f"{revision}:{manifest.as_posix()}", root=root))
+            for revision in (tag, "HEAD")
+        )
+    except (subprocess.CalledProcessError, tomllib.TOMLDecodeError):
+        return False
+    return without_dependency_paths(before) == without_dependency_paths(after)
+
+
+def without_dependency_paths(manifest: dict) -> dict:
+    def strip(tables: dict) -> dict:
+        stripped = dict(tables)
+        for key in DEPENDENCY_TABLES:
+            if isinstance(tables.get(key), dict):
+                stripped[key] = {
+                    name: {k: v for k, v in spec.items() if k != "path"} if isinstance(spec, dict) else spec
+                    for name, spec in tables[key].items()
+                }
+        return stripped
+
+    stripped = strip(manifest)
+    if isinstance(manifest.get("target"), dict):
+        stripped["target"] = {
+            condition: strip(tables) if isinstance(tables, dict) else tables
+            for condition, tables in manifest["target"].items()
+        }
+    return stripped
+
+
+def moved_with_its_folder(old: PurePosixPath, new: PurePosixPath, base: PurePosixPath) -> bool:
+    """Whether `old` became `new` because the folder `base` moved there."""
+    relative = new.relative_to(base).parts
+    return bool(relative) and old.parts[-(len(relative) + 1) :] == (base.name, *relative)
 
 
 # Planning -------------------------------------------------------------------
