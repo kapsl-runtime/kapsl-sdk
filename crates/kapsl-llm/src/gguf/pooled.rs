@@ -220,7 +220,7 @@ impl GgufPooledConfig {
             .map_err(|error| format!("encode model manifest: {error}"))?;
         if value.get("task").is_none_or(serde_json::Value::is_null) {
             value["task"] =
-                serde_json::Value::String(kapsl_core::engine_kind::effective_task(manifest));
+                serde_json::Value::String(kapsl_core::model_contract::effective_task(manifest));
         }
         Self::from_manifest_json(&value)
     }

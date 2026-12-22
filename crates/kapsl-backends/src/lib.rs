@@ -1,3 +1,4 @@
+pub mod engine_kind;
 pub mod engine_pool;
 #[path = "onnx/env.rs"]
 mod env_util;
@@ -22,6 +23,7 @@ mod provider_compat;
 #[path = "onnx/tensor_util.rs"]
 mod tensor_util;
 
+pub use engine_kind::EngineKind;
 pub use engine_pool::{EnginePool, EnginePoolConfig};
 pub use factory::{BackendFactory, OnnxRuntimeTuning};
 pub use onnx::OnnxBackend;

@@ -1,7 +1,5 @@
 #[path = "scaling/auto_scaler.rs"]
 pub mod auto_scaler;
-#[path = "model/engine_kind.rs"]
-pub mod engine_kind;
 #[path = "package/loader.rs"]
 pub mod loader;
 #[path = "model/contract.rs"]
@@ -16,7 +14,6 @@ pub mod provider_policy;
 pub mod requirements;
 
 pub use auto_scaler::{AutoScaler, ScalingPolicy};
-pub use engine_kind::EngineKind;
 pub use loader::{
     CronJobDef, CronOverflowPolicyDef, CronPriorityDef, CronScheduleDef, Manifest, PackageLoader,
 };

@@ -1,7 +1,7 @@
+use crate::engine_kind::EngineKind;
 use crate::onnx::{ExecutionProvider, OnnxBackend, OnnxBackendBuilder};
 use crate::provider_compat::{resolve_onnx_accelerator_provider, OnnxAcceleratorProvider};
 use kapsl_core::loader::Manifest;
-use kapsl_core::EngineKind;
 use kapsl_core::HardwareRequirements;
 use kapsl_core::ProviderPolicy;
 use kapsl_engine_api::Engine;
