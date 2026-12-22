@@ -18,9 +18,6 @@ TensorRT tables also advertise CUDA, and governed-device-allocation tables may
 only be used by CUDA-capable packs. Hosts reject contradictory tables before
 adapter initialization.
 
-The existing llama.cpp v1 declarations are preserved and re-exported for source
-and binary-layout compatibility while native packs migrate to the neutral API.
-
 ## Optional host contracts
 
 `KapslBackendHostExtensionsV1` appends exact name/version discovery after the
