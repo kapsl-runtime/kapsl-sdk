@@ -19,7 +19,7 @@ streaming = ["dep:futures"]
 grpc = ["dep:kapsl-grpc"]
 
 [dependencies]
-kapsl-engine-api = { version = "0.3.1", path = "../kapsl-engine-api" }
+kapsl-engine-api = { version = "0.3.1", path = "../contracts/kapsl-engine-api" }
 kapsl-grpc = { version = "0.4.0", path = "../kapsl-grpc", optional = true }
 async-trait = "0.1"
 bincode = "1.3"

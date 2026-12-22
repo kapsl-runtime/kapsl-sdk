@@ -9,7 +9,7 @@ description = "Pluggable inference backends (ONNX, llama.cpp) for the Kapsl engi
 
 [dependencies]
 kapsl-core = { version = "0.5.0", path = "../kapsl-core" }
-kapsl-engine-api = { version = "0.3.0", path = "../kapsl-engine-api" }
+kapsl-engine-api = { version = "0.3.0", path = "../contracts/kapsl-engine-api" }
 kapsl-hal = { version = "0.4.0", path = "../kapsl-hal" }
 kapsl-llm = { version = "0.7.0", path = "../kapsl-llm", features = ["gguf"] }
 half = "2.0"
