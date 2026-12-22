@@ -11,9 +11,9 @@ cxx_compiler="${CXX:-c++}"
   -Wextra \
   -Werror \
   -pedantic \
-  -I "$repo_root/crates/kapsl-backend-abi/include" \
+  -I "$repo_root/crates/contracts/kapsl-backend-abi/include" \
   -fsyntax-only \
-  "$repo_root/crates/kapsl-backend-abi/tests/header_smoke.c"
+  "$repo_root/crates/contracts/kapsl-backend-abi/tests/header_smoke.c"
 
 "$cxx_compiler" \
   -std=c++17 \
@@ -21,14 +21,14 @@ cxx_compiler="${CXX:-c++}"
   -Wextra \
   -Werror \
   -pedantic \
-  -I "$repo_root/crates/kapsl-backend-abi/include" \
+  -I "$repo_root/crates/contracts/kapsl-backend-abi/include" \
   -fsyntax-only \
-  "$repo_root/crates/kapsl-backend-abi/tests/header_smoke.cpp"
+  "$repo_root/crates/contracts/kapsl-backend-abi/tests/header_smoke.cpp"
 
 "$c_compiler" -std=c11 -Wall -Wextra -Werror -pedantic \
-  -I "$repo_root/crates/kapsl-kv-abi/include" -fsyntax-only \
-  "$repo_root/crates/kapsl-kv-abi/tests/native_header.c"
+  -I "$repo_root/crates/contracts/kapsl-kv-abi/include" -fsyntax-only \
+  "$repo_root/crates/contracts/kapsl-kv-abi/tests/native_header.c"
 
 "$cxx_compiler" -std=c++17 -Wall -Wextra -Werror -pedantic \
-  -I "$repo_root/crates/kapsl-kv-abi/include" -fsyntax-only \
-  "$repo_root/crates/kapsl-kv-abi/tests/native_header.cpp"
+  -I "$repo_root/crates/contracts/kapsl-kv-abi/include" -fsyntax-only \
+  "$repo_root/crates/contracts/kapsl-kv-abi/tests/native_header.cpp"

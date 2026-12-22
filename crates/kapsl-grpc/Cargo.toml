@@ -17,7 +17,7 @@ ignored = ["prost-build", "protoc-bin-vendored", "tonic-prost-build", "tonic-pro
 async-trait = "0.1"
 futures = "0.3"
 http = "1"
-kapsl-engine-api = { version = "0.3.0", path = "../kapsl-engine-api" }
+kapsl-engine-api = { version = "0.3.0", path = "../contracts/kapsl-engine-api" }
 log = "0.4"
 prost = "0.14"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }

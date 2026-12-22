@@ -10,8 +10,8 @@ readme = "README.md"
 
 [dependencies]
 kapsl-core = { version = "0.5.0", path = "../kapsl-core" }
-kapsl-engine-api = { version = "0.3.3", path = "../kapsl-engine-api" }
-kapsl-kv-abi = { version = "0.6.0", path = "../kapsl-kv-abi" }
+kapsl-engine-api = { version = "0.3.3", path = "../contracts/kapsl-engine-api" }
+kapsl-kv-abi = { version = "0.6.0", path = "../contracts/kapsl-kv-abi" }
 kapsl-loader = { version = "0.4.0", path = "../kapsl-loader", optional = true }
 tokio = { version = "1.32", features = ["full"] }
 uuid = { version = "1.4", features = ["v4"] }
