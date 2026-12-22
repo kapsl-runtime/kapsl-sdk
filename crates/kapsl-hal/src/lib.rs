@@ -25,6 +25,9 @@ pub mod gpu_region;
 #[path = "compute/gpu_tensor.rs"]
 pub mod gpu_tensor;
 #[cfg(all(feature = "cuda", unix))]
+#[path = "memory/gpu_vmm_import.rs"]
+pub mod gpu_vmm_import;
+#[cfg(all(feature = "cuda", unix))]
 #[path = "memory/gpu_vmm_region.rs"]
 pub mod gpu_vmm_region;
 #[path = "compute/kernel.rs"]
