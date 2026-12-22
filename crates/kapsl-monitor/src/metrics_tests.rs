@@ -47,11 +47,11 @@ fn set_engine_metrics_exports_cache_and_session_fields() {
     assert!(text.contains(
         r#"kapsl_backend_session_pool_wait_seconds_total{backend="ort",model="model-7"} 1.25"#
     ));
-    // The names of 0.3.2 are exported as well, for one more release.
-    assert!(text.contains(r#"kapsl_onnx_session_pool_total{model="model-7"} 2"#));
-    assert!(text.contains(r#"kapsl_onnx_session_pool_idle{model="model-7"} 1"#));
-    assert!(text.contains(r#"kapsl_onnx_session_pool_waits_total{model="model-7"} 4"#));
-    assert!(text.contains(r#"kapsl_onnx_session_pool_wait_seconds_total{model="model-7"} 1.25"#));
+    assert!(
+        text.contains(r#"kapsl_backend_session_pool_waits_total{backend="ort",model="model-7"} 4"#)
+    );
+    // The names of Kapsl 0.3.2 are gone.
+    assert!(!text.contains("kapsl_onnx_session_pool_"));
 }
 
 #[test]
@@ -290,26 +290,15 @@ fn managed_backend_metrics_export_memory_lifecycle_and_bridge_stages() {
         r#"kapsl_managed_backend_bridge_relayed_bytes_total{backend="vllm",mode="wire",model="qwen",replica="2"} 512"#
     ));
 
-    // The names of 0.3.2 still hold the vLLM series, and only those.
-    assert!(!text.contains(r#"kapsl_managed_vllm_kv_granted_bytes{device="1""#));
     assert!(text.contains(
-        r#"kapsl_managed_vllm_kv_granted_bytes{device="0",model="qwen",replica="2"} 4096"#
-    ));
-    assert!(
-        text.contains(
-            r#"kapsl_managed_vllm_kv_blocks_active{device="0",model="qwen",replica="2"} 3"#
-        )
-    );
-    assert!(text.contains(
-        r#"kapsl_managed_vllm_provisional_reservation_state{model="qwen",replica="2",state="active"} 1"#
+        r#"kapsl_managed_backend_kv_blocks_active{backend="vllm",device="0",model="qwen",replica="2"} 3"#
     ));
     assert!(text.contains(
-        r#"kapsl_managed_vllm_bridge_stage_seconds_count{mode="wire",model="qwen",replica="2",stage="scheduler_queue"} 1"#
+        r#"kapsl_managed_backend_provisional_reservation_state{backend="vllm",model="qwen",replica="2",state="active"} 1"#
     ));
     assert!(text.contains(
-        r#"kapsl_managed_vllm_bridge_relayed_bytes_total{mode="wire",model="qwen",replica="2"} 512"#
+        r#"kapsl_managed_backend_bridge_connection_attempts_total{backend="vllm",client="async",model="qwen",replica="2"} 1"#
     ));
-    assert!(text.contains(
-        r#"kapsl_managed_vllm_bridge_connection_attempts_total{client="async",model="qwen",replica="2"} 1"#
-    ));
+    // The names of Kapsl 0.3.2 are gone.
+    assert!(!text.contains("kapsl_managed_vllm_"));
 }
