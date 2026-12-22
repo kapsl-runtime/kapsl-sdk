@@ -8,6 +8,7 @@ workload identities, worker registration and coordinated capacity changes.
 | `GpuArenaRegion` | Local | Fixed slab | Existing aligned suballocations and owner quotas |
 | `GpuIpcRegion` | Dedicated CUDA IPC export | Fixed | One isolated backing allocation |
 | `GpuVmmRegion` | Dedicated POSIX FD export | Explicit growth and tail release | Stable virtual reservation, multiple physical segments |
+| `GpuVmmImport` | Maps another process's exported segments | Follows its owner | Stable virtual reservation, allocates nothing |
 
 The CUDA types require the `cuda` feature. The VMM API additionally requires Unix
 file descriptors; exported backing requires a supporting CUDA driver. The runtime
@@ -71,6 +72,26 @@ not reused after shrink and cannot export another region's handle. The runtime
 adapter supplies binding names, worker generations, descriptor indices and KV
 block geometry. Only the runtime decides when new capacity is schedulable.
 
+A process that receives those descriptors maps them with `GpuVmmImport`:
+
+```rust,ignore
+use kapsl_hal::gpu_vmm_import::GpuVmmImport;
+
+let range = GpuVmmImport::reserve(device, maximum_bytes)?;
+// Segments arrive in order; each extends the mapped prefix.
+range.map_segment(first_fd.as_fd(), 0, minimum_bytes)?;
+let base = range.base_ptr()?;
+// To give memory back: stop using the tail, unmap it, then tell the owner.
+unsafe { range.unmap_tail_after_fence(minimum_bytes)? };
+```
+
+The import allocates nothing and charges nothing. A mapped segment keeps the
+owner's allocation alive, so the descriptor can be closed once `map_segment`
+returns, and the owner frees the memory only after the importer unmapped it.
+A `Rollback` error from `map_segment` means the driver could not undo a
+half-made mapping: the segment stays on record and nothing else maps until
+`unmap_tail_after_fence` at its offset succeeds.
+
 `tail_segments` and `shrink_boundary` expose whole-segment boundaries. The runtime
 enforces its minimum capacity and retirement rules, closes exported descriptors,
 collects worker unmap acknowledgments and fences GPU work before calling
@@ -117,7 +138,7 @@ Run the host region and compatibility tests with CUDA bindings enabled:
 
 ```sh
 cargo test -p kapsl-hal --features cuda,cudarc/cuda-12060 -- \
-  gpu_region gpu_ipc_region gpu_vmm_region \
+  gpu_region gpu_ipc_region gpu_vmm_region gpu_vmm_import \
   gpu_arena::initialization_tests gpu_arena::admission_tests \
   gpu_arena::tests::aligned gpu_arena::tests::range_free \
   gpu_arena::tests::quota gpu_arena::tests::pool_owner_scope \
