@@ -36,7 +36,7 @@ fn to_f32(p: &BinaryTensorPacket) -> Vec<f32> {
 }
 
 fn config(class_agnostic: bool) -> DetectConfig {
-    serde_yaml::from_str(&format!(
+    yaml_serde::from_str(&format!(
         "num_classes: 2\nscore_threshold: 0.25\niou_threshold: 0.45\n\
          box_format: xywh\nobjectness: true\nclass_agnostic: {class_agnostic}"
     ))
