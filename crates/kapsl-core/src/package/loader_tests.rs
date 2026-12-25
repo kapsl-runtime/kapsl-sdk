@@ -77,10 +77,14 @@ mod tests {
     /// Builds a package at a caller-chosen path so a test can watch what
     /// happens to the file itself.
     fn build_package_at(package_path: &Path, model_bytes: Vec<u8>) {
+        build_package_at_with(package_path, model_bytes, Compression::default());
+    }
+
+    fn build_package_at_with(package_path: &Path, model_bytes: Vec<u8>, level: Compression) {
         let manifest = default_manifest("model.onnx");
         let manifest_bytes = serde_json::to_vec(&manifest).expect("serialize manifest");
         let tar_file = File::create(package_path).expect("create tar.gz");
-        let encoder = GzEncoder::new(tar_file, Compression::default());
+        let encoder = GzEncoder::new(tar_file, level);
         let mut builder = Builder::new(encoder);
 
         for (path, data) in [
@@ -562,5 +566,171 @@ mod tests {
             manifest_with_metadata("preprocess:\n  width: 224\n").preprocess_kind(),
             None
         );
+    }
+
+    // Extraction is the slow part of an add. A package whose contents are
+    // already cached must not be unpacked again.
+    #[test]
+    fn test_second_load_of_the_same_package_skips_extraction() {
+        let _guard = env_lock().lock().expect("acquire env lock");
+        clear_model_cache_env();
+
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at(&package_path, vec![7u8; 4096]);
+
+        let first = PackageLoader::load(&package_path).expect("first load");
+        assert!(!first.served_from_cache(), "an empty cache cannot hit");
+        let first_model = first.get_model_path();
+        drop(first);
+
+        let second = PackageLoader::load(&package_path).expect("second load");
+        assert!(
+            second.served_from_cache(),
+            "second load should hit the cache"
+        );
+        assert_eq!(second.get_model_path(), first_model);
+        assert_eq!(second.manifest.model_file, "model.onnx");
+        assert_eq!(
+            std::fs::read(second.get_model_path()).expect("read cached model"),
+            vec![7u8; 4096]
+        );
+
+        let temp_root = package_dir.path().join(".kapsl-package-tmp");
+        let leftovers = std::fs::read_dir(&temp_root)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(
+            leftovers, 0,
+            "a hit must not leave or create extraction dirs"
+        );
+
+        // The cache entry outlives the loader that served from it.
+        let model = second.get_model_path();
+        drop(second);
+        assert!(
+            model.exists(),
+            "dropping a cache-served loader must keep the entry"
+        );
+    }
+
+    // The old key was path, size and mtime, and the old reuse check compared
+    // file sizes only. A package rewritten with the same size and its mtime put
+    // back is exactly what a reproducible build or a timestamp-preserving copy
+    // produces, and it was served the previous weights.
+    #[test]
+    fn test_rewritten_package_with_same_size_and_mtime_does_not_hit_stale_cache() {
+        let _guard = env_lock().lock().expect("acquire env lock");
+        clear_model_cache_env();
+
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at_with(&package_path, vec![0x11u8; 4096], Compression::none());
+        let original = std::fs::metadata(&package_path).expect("stat package");
+        let original_mtime = original.modified().expect("package mtime");
+
+        drop(PackageLoader::load(&package_path).expect("first load"));
+
+        build_package_at_with(&package_path, vec![0x22u8; 4096], Compression::none());
+        let rewritten = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&package_path)
+            .expect("reopen package");
+        rewritten
+            .set_modified(original_mtime)
+            .expect("restore package mtime");
+        drop(rewritten);
+        let after = std::fs::metadata(&package_path).expect("stat rewritten package");
+        assert_eq!(
+            after.len(),
+            original.len(),
+            "test needs a same-size package"
+        );
+        assert_eq!(after.modified().expect("mtime"), original_mtime);
+
+        let loader = PackageLoader::load(&package_path).expect("load rewritten package");
+        let served = std::fs::read(loader.get_model_path()).expect("read model");
+        assert!(
+            served == vec![0x22u8; 4096],
+            "a changed package must never be served from the old package's cache entry (first byte {:#04x})",
+            served[0]
+        );
+        assert!(!loader.served_from_cache());
+    }
+
+    // A crashed load leaves some files and no completion record. Matching file
+    // sizes alone must not make that a hit.
+    #[test]
+    fn test_cache_entry_without_completion_record_is_not_a_hit() {
+        let _guard = env_lock().lock().expect("acquire env lock");
+        clear_model_cache_env();
+
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at(&package_path, vec![9u8; 2048]);
+
+        let first = PackageLoader::load(&package_path).expect("first load");
+        let entry = first
+            .get_model_path()
+            .parent()
+            .expect("entry dir")
+            .to_path_buf();
+        drop(first);
+        std::fs::remove_file(entry.join(super::super::CACHE_COMPLETE_MARKER))
+            .expect("remove completion record");
+
+        let second = PackageLoader::load(&package_path).expect("second load");
+        assert!(!second.served_from_cache(), "an unrecorded entry is a miss");
+        drop(second);
+
+        let third = PackageLoader::load(&package_path).expect("third load");
+        assert!(
+            third.served_from_cache(),
+            "the miss should have completed the entry for the next load"
+        );
+    }
+
+    // An entry whose files no longer match what was recorded is a miss that
+    // heals itself rather than an error or a bad model.
+    #[test]
+    fn test_cache_entry_with_changed_file_is_repaired_not_served() {
+        let _guard = env_lock().lock().expect("acquire env lock");
+        clear_model_cache_env();
+
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at(&package_path, vec![4u8; 2048]);
+
+        let first = PackageLoader::load(&package_path).expect("first load");
+        let cached_model = first.get_model_path();
+        drop(first);
+        std::fs::write(&cached_model, b"short").expect("damage cached model");
+
+        let second = PackageLoader::load(&package_path).expect("second load");
+        assert!(!second.served_from_cache());
+        assert_eq!(
+            std::fs::read(second.get_model_path()).expect("read repaired model"),
+            vec![4u8; 2048]
+        );
+    }
+
+    #[test]
+    fn test_cache_hit_still_discards_the_package_when_enabled() {
+        let _guard = env_lock().lock().expect("acquire env lock");
+        clear_model_cache_env();
+
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at(&package_path, vec![6u8; 1024]);
+        drop(PackageLoader::load(&package_path).expect("first load"));
+        assert!(package_path.exists(), "kept by default");
+
+        std::env::set_var("KAPSL_DISCARD_PACKAGE_AFTER_LOAD", "1");
+        let second = PackageLoader::load(&package_path).expect("second load");
+        clear_model_cache_env();
+
+        assert!(second.served_from_cache());
+        assert!(!package_path.exists(), "a hit honours discard-after-load");
+        assert!(second.get_model_path().exists());
     }
 }

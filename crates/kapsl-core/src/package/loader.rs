@@ -163,14 +163,29 @@ pub enum LoaderError {
 }
 
 pub struct PackageLoader {
-    _temp_dir: TempDir,
+    _temp_dir: Option<TempDir>,
+    /// Where the package contents are. A fresh extraction directory that is
+    /// removed with the loader, or, when `served_from_cache` is true, the model
+    /// cache entry itself, which must be treated as read-only.
     pub extracted_path: PathBuf,
     pub manifest: Manifest,
     persisted_model_path: PathBuf,
+    served_from_cache: bool,
 }
 
 impl PackageLoader {
     pub fn load(package_path: &Path) -> Result<Self, LoaderError> {
+        // The key needs only the package file, so the cache is consulted before
+        // a single byte is inflated. A multi-gigabyte package that is already
+        // cached costs a few stats instead of a full gunzip and untar.
+        let cache_root = resolve_model_cache_root(package_path);
+        let cache_key = package_cache_key(package_path);
+        if let Some(key) = cache_key.as_deref() {
+            if let Some(loader) = load_from_cache(package_path, &cache_root.join(key)) {
+                return Ok(loader);
+            }
+        }
+
         let temp_dir = create_package_temp_dir(package_path)?;
         let extracted_path = temp_dir.path().to_path_buf();
 
@@ -216,8 +231,21 @@ impl PackageLoader {
                 model_file: manifest.model_file.clone(),
             });
         }
-        let persisted_model_path =
-            persist_model_file(package_path, &model_relative_path, &extracted_path)?;
+        // A package rewritten while it was being unpacked no longer matches the
+        // key taken before the unpack, so its entry is not recorded as complete.
+        let entry_key = match cache_key {
+            Some(key) if package_cache_key(package_path).as_deref() == Some(key.as_str()) => {
+                Some(key)
+            }
+            _ => None,
+        };
+        let persisted_model_path = persist_model_file(
+            package_path,
+            &model_relative_path,
+            &extracted_path,
+            &cache_root,
+            entry_key.as_deref(),
+        )?;
 
         // Only once the cache holds the model, and never before: the cached
         // copy is linked from the extracted temp directory rather than from the
@@ -234,10 +262,11 @@ impl PackageLoader {
         }
 
         Ok(Self {
-            _temp_dir: temp_dir,
+            _temp_dir: Some(temp_dir),
             extracted_path,
             manifest,
             persisted_model_path,
+            served_from_cache: false,
         })
     }
 
@@ -296,10 +325,11 @@ impl PackageLoader {
         let temp_dir = tempfile::tempdir()?;
 
         Ok(Self {
-            _temp_dir: temp_dir,
+            _temp_dir: Some(temp_dir),
             extracted_path,
             manifest,
             persisted_model_path: model_path.to_path_buf(),
+            served_from_cache: false,
         })
     }
 
@@ -327,10 +357,11 @@ impl PackageLoader {
             let temp_dir = tempfile::tempdir()?;
             let persisted = dir.join(&manifest.model_file);
             return Ok(Self {
-                _temp_dir: temp_dir,
+                _temp_dir: Some(temp_dir),
                 extracted_path: dir.to_path_buf(),
                 manifest,
                 persisted_model_path: persisted,
+                served_from_cache: false,
             });
         }
 
@@ -364,10 +395,11 @@ impl PackageLoader {
             };
             let temp_dir = tempfile::tempdir()?;
             return Ok(Self {
-                _temp_dir: temp_dir,
+                _temp_dir: Some(temp_dir),
                 extracted_path: dir.to_path_buf(),
                 manifest,
                 persisted_model_path: dir.to_path_buf(),
+                served_from_cache: false,
             });
         }
 
@@ -376,6 +408,12 @@ impl PackageLoader {
 
     pub fn get_model_path(&self) -> PathBuf {
         self.persisted_model_path.clone()
+    }
+
+    /// True when the package was found in the model cache and nothing was
+    /// extracted for this load.
+    pub fn served_from_cache(&self) -> bool {
+        self.served_from_cache
     }
 }
 
@@ -453,35 +491,153 @@ fn invalid_package_asset(message: &str) -> LoaderError {
     ))
 }
 
+/// Marks a cache entry as fully populated. It is written last, so an entry
+/// without it is one a crashed or concurrent load is still filling.
+const CACHE_COMPLETE_MARKER: &str = ".kapsl-complete";
+const CACHE_LAYOUT: &[u8] = b"kapsl-package-layout-v2\0";
+
+#[derive(Serialize, Deserialize)]
+struct CacheCompletion {
+    model_file: String,
+    files: Vec<CachedFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedFile {
+    path: String,
+    size: u64,
+}
+
+/// Identifies one version of one package file without reading its contents.
+///
+/// Size and mtime alone are not enough: both survive a rewrite by anything that
+/// preserves timestamps, and the old size-only comparison then served the
+/// previous weights. So the key also takes the file's inode and change time
+/// (userspace cannot set the latter) and the CRC32 and length that gzip stores
+/// in the last eight bytes, which covers the whole uncompressed stream and
+/// needs no platform support. `None` when the file cannot be inspected.
+fn package_cache_key(package_path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let meta = fs::metadata(package_path).ok()?;
+    let mut hasher = Sha256::new();
+    // The v2 prefix keeps entries from before completion markers existed, which
+    // may be partial and were keyed without the fields below, out of use.
+    hasher.update(CACHE_LAYOUT);
+    hasher.update(package_path.to_string_lossy().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(modified_ns(&meta).to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hasher.update(meta.ino().to_le_bytes());
+        hasher.update(meta.ctime().to_le_bytes());
+        hasher.update(meta.ctime_nsec().to_le_bytes());
+    }
+    if meta.len() >= 18 {
+        let mut file = File::open(package_path).ok()?;
+        let mut magic = [0u8; 2];
+        file.read_exact(&mut magic).ok()?;
+        if magic == [0x1f, 0x8b] {
+            let mut trailer = [0u8; 8];
+            file.seek(SeekFrom::End(-8)).ok()?;
+            file.read_exact(&mut trailer).ok()?;
+            hasher.update(trailer);
+        }
+    }
+    Some(hex::encode(&hasher.finalize()[..8]))
+}
+
+/// Serves a package from a complete cache entry, or returns `None` so the
+/// caller extracts. An entry that fails any check is a miss, never an error.
+fn load_from_cache(package_path: &Path, cache_dir: &Path) -> Option<PackageLoader> {
+    let marker = fs::read(cache_dir.join(CACHE_COMPLETE_MARKER)).ok()?;
+    let completion: CacheCompletion = serde_json::from_slice(&marker).ok()?;
+    for file in &completion.files {
+        let meta = fs::metadata(cache_dir.join(&file.path)).ok()?;
+        if !meta.is_file() || meta.len() != file.size {
+            log::warn!(
+                "Cached package entry {} no longer matches its record; extracting again",
+                cache_dir.display()
+            );
+            return None;
+        }
+    }
+
+    let manifest: Manifest =
+        serde_json::from_reader(File::open(cache_dir.join("metadata.json")).ok()?).ok()?;
+    if manifest.model_file != completion.model_file {
+        return None;
+    }
+    let model_relative_path = package_model_relative_path(&manifest.model_file).ok()?;
+    let model_path = cache_dir.join(&model_relative_path);
+    if !model_path.is_file() {
+        return None;
+    }
+
+    // Eviction goes by entry age, so a use has to count as one.
+    if let Ok(entry) = File::open(cache_dir) {
+        let _ = entry.set_modified(std::time::SystemTime::now());
+    }
+    log::info!(
+        "Using cached package contents, skipping extraction: {}",
+        cache_dir.display()
+    );
+    if discard_package_after_load() {
+        match fs::remove_file(package_path) {
+            Ok(()) => log::info!("Discarded package after load: {}", package_path.display()),
+            Err(error) => log::warn!(
+                "Failed to discard package {}: {}",
+                package_path.display(),
+                error
+            ),
+        }
+    }
+
+    Some(PackageLoader {
+        _temp_dir: None,
+        extracted_path: cache_dir.to_path_buf(),
+        manifest,
+        persisted_model_path: model_path,
+        served_from_cache: true,
+    })
+}
+
 fn persist_model_file(
     package_path: &Path,
     model_file: &Path,
     extracted_root: &Path,
+    cache_root: &Path,
+    entry_key: Option<&str>,
 ) -> Result<PathBuf, LoaderError> {
-    use sha2::{Digest, Sha256};
-
-    let mut hasher = Sha256::new();
-    // Older caches flattened the model directory and omitted the package
-    // root. Keep that incomplete layout out of this cache namespace.
-    hasher.update(b"kapsl-package-layout-v1\0");
-    hasher.update(package_path.to_string_lossy().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(model_file.to_string_lossy().as_bytes());
-    if let Ok(meta) = fs::metadata(package_path) {
-        hasher.update(meta.len().to_le_bytes());
-        if let Ok(modified) = meta.modified() {
-            if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
-                hasher.update(duration.as_nanos().to_le_bytes());
-            }
+    // Without a usable key the entry still serves this load but is never
+    // recorded as complete, so no later load can mistake it for a hit.
+    let fallback_key;
+    let key = match entry_key {
+        Some(key) => key,
+        None => {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(CACHE_LAYOUT);
+            hasher.update(b"unkeyed\0");
+            hasher.update(package_path.to_string_lossy().as_bytes());
+            fallback_key = hex::encode(&hasher.finalize()[..8]);
+            &fallback_key
         }
-    }
-    let hash_bytes = hasher.finalize();
-    let package_hash = hex::encode(&hash_bytes[..8]);
-
-    let cache_root = resolve_model_cache_root(package_path);
-    let cache_dir = cache_root.join(&package_hash);
+    };
+    let cache_dir = cache_root.join(key);
     let cache_policy = CachePolicy::from_env();
-    persist_model_assets(extracted_root, &cache_root, &cache_dir, cache_policy)?;
+    persist_model_assets(
+        extracted_root,
+        cache_root,
+        &cache_dir,
+        cache_policy,
+        entry_key
+            .is_some()
+            .then(|| model_file.to_string_lossy().into_owned()),
+    )?;
     Ok(cache_dir.join(model_file))
 }
 
@@ -506,9 +662,17 @@ fn persist_model_assets(
     cache_root: &Path,
     cache_dir: &Path,
     cache_policy: CachePolicy,
+    complete_for_model: Option<String>,
 ) -> Result<(), LoaderError> {
     fs::create_dir_all(cache_root)?;
     fs::create_dir_all(cache_dir)?;
+    // Whatever record an earlier load left no longer describes this directory
+    // once it starts changing.
+    match fs::remove_file(cache_dir.join(CACHE_COMPLETE_MARKER)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(LoaderError::Io(error)),
+    }
 
     let assets = collect_model_assets(extracted_root)?;
     let required_copy_bytes = estimate_required_copy_bytes(&assets, cache_dir)?;
@@ -521,12 +685,28 @@ fn persist_model_assets(
         |path| available_space(path),
     )?;
 
-    for asset in assets {
+    for asset in &assets {
         link_or_copy_if_needed(
             &asset.source_path,
             asset.source_size,
-            &cache_dir.join(asset.relative_path),
+            &cache_dir.join(&asset.relative_path),
         )?;
+    }
+
+    if let Some(model_file) = complete_for_model {
+        let completion = CacheCompletion {
+            model_file,
+            files: assets
+                .iter()
+                .map(|asset| CachedFile {
+                    path: asset.relative_path.to_string_lossy().into_owned(),
+                    size: asset.source_size,
+                })
+                .collect(),
+        };
+        let staged = cache_dir.join(format!("{CACHE_COMPLETE_MARKER}.tmp"));
+        fs::write(&staged, serde_json::to_vec(&completion)?)?;
+        fs::rename(&staged, cache_dir.join(CACHE_COMPLETE_MARKER))?;
     }
 
     Ok(())
