@@ -210,12 +210,30 @@ pub struct MemoryEstimate {
     /// Minimum workspace even for small models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum_workspace_bytes: Option<u64>,
+    /// Whether every concurrent run has its own copy of the weights and its
+    /// own workspace. Needs [`PackManifest::concurrent_runs`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub per_run: bool,
 }
 
 impl MemoryEstimate {
     fn is_unset(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// The most runs a loaded model of the pack has at once. The engine reads it
+/// before the model loads, to plan memory for the runs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConcurrentRuns {
+    /// The pack setting that sets the number, as the keys that lead to it
+    /// joined by dots: `tuning.sessions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting: Option<String>,
+    /// Without that setting a model has one run for each logical core of the
+    /// machine, but no more than this.
+    pub default_maximum: NonZeroU32,
 }
 
 /// The largest topology the pack supports. A missing value means no limit.
@@ -304,6 +322,10 @@ pub struct PackManifest {
     pub memory: MemoryEstimate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
+    /// A missing value means the pack does not say how many runs it has at
+    /// once: every request it is given may be one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrent_runs: Option<ConcurrentRuns>,
     /// A JSON Schema (draft 2020-12) for the pack's settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_schema: Option<Map<String, Value>>,
