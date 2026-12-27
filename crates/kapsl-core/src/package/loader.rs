@@ -179,7 +179,7 @@ impl PackageLoader {
         // a single byte is inflated. A multi-gigabyte package that is already
         // cached costs a few stats instead of a full gunzip and untar.
         let cache_root = resolve_model_cache_root(package_path);
-        let cache_key = package_cache_key(package_path);
+        let cache_key = package_fingerprint(package_path);
         if let Some(key) = cache_key.as_deref() {
             if let Some(loader) = load_from_cache(package_path, &cache_root.join(key)) {
                 return Ok(loader);
@@ -234,7 +234,7 @@ impl PackageLoader {
         // A package rewritten while it was being unpacked no longer matches the
         // key taken before the unpack, so its entry is not recorded as complete.
         let entry_key = match cache_key {
-            Some(key) if package_cache_key(package_path).as_deref() == Some(key.as_str()) => {
+            Some(key) if package_fingerprint(package_path).as_deref() == Some(key.as_str()) => {
                 Some(key)
             }
             _ => None,
@@ -510,44 +510,90 @@ struct CachedFile {
 
 /// Identifies one version of one package file without reading its contents.
 ///
+/// This is the key the loader files a package's cache entry under, so a caller
+/// that needs to know whether a package changed since an earlier load (the
+/// engine's wake path does) can compare two fingerprints instead of keeping its
+/// own rule. Two fingerprints of one path are equal when the loader would find
+/// the same cache entry.
+///
 /// Size and mtime alone are not enough: both survive a rewrite by anything that
 /// preserves timestamps, and the old size-only comparison then served the
 /// previous weights. So the key also takes the file's inode and change time
 /// (userspace cannot set the latter) and the CRC32 and length that gzip stores
 /// in the last eight bytes, which covers the whole uncompressed stream and
-/// needs no platform support. `None` when the file cannot be inspected.
-fn package_cache_key(package_path: &Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
+/// needs no platform support. The length field is the uncompressed size modulo
+/// 2^32, so it wraps on a very large package; the CRC32 does not.
+///
+/// Only the first two and the last eight bytes of the file are read. The
+/// trailer is what the writer stored: a body edited without updating it is not
+/// seen here, only by a full unpack. Inode and change time exist on unix only,
+/// and a change of either without a rewrite (`chmod`, `touch`, a rename) gives
+/// a new fingerprint, which costs an unneeded extraction and never serves stale
+/// data.
+///
+/// `None` when the file cannot be inspected.
+pub fn package_fingerprint(package_path: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
 
     let meta = fs::metadata(package_path).ok()?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    };
+    #[cfg(not(unix))]
+    let identity = None;
+
+    let mut trailer = None;
+    if meta.len() >= 18 {
+        let mut file = File::open(package_path).ok()?;
+        let mut magic = [0u8; 2];
+        file.read_exact(&mut magic).ok()?;
+        if magic == [0x1f, 0x8b] {
+            let mut bytes = [0u8; 8];
+            file.seek(SeekFrom::End(-8)).ok()?;
+            file.read_exact(&mut bytes).ok()?;
+            trailer = Some(bytes);
+        }
+    }
+    Some(fingerprint_from_parts(
+        package_path,
+        meta.len(),
+        modified_ns(&meta),
+        identity,
+        trailer,
+    ))
+}
+
+/// The hash behind [`package_fingerprint`], split out so a test can vary one
+/// signal while holding the others fixed. A change time cannot be forged on a
+/// real file, so the trailer cannot be isolated any other way.
+fn fingerprint_from_parts(
+    package_path: &Path,
+    len: u64,
+    modified_ns: u128,
+    identity: Option<(u64, i64, i64)>,
+    trailer: Option<[u8; 8]>,
+) -> String {
+    use sha2::{Digest, Sha256};
+
     let mut hasher = Sha256::new();
     // The v2 prefix keeps entries from before completion markers existed, which
     // may be partial and were keyed without the fields below, out of use.
     hasher.update(CACHE_LAYOUT);
     hasher.update(package_path.to_string_lossy().as_bytes());
     hasher.update(b"\0");
-    hasher.update(meta.len().to_le_bytes());
-    hasher.update(modified_ns(&meta).to_le_bytes());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        hasher.update(meta.ino().to_le_bytes());
-        hasher.update(meta.ctime().to_le_bytes());
-        hasher.update(meta.ctime_nsec().to_le_bytes());
+    hasher.update(len.to_le_bytes());
+    hasher.update(modified_ns.to_le_bytes());
+    if let Some((inode, ctime, ctime_nsec)) = identity {
+        hasher.update(inode.to_le_bytes());
+        hasher.update(ctime.to_le_bytes());
+        hasher.update(ctime_nsec.to_le_bytes());
     }
-    if meta.len() >= 18 {
-        let mut file = File::open(package_path).ok()?;
-        let mut magic = [0u8; 2];
-        file.read_exact(&mut magic).ok()?;
-        if magic == [0x1f, 0x8b] {
-            let mut trailer = [0u8; 8];
-            file.seek(SeekFrom::End(-8)).ok()?;
-            file.read_exact(&mut trailer).ok()?;
-            hasher.update(trailer);
-        }
+    if let Some(trailer) = trailer {
+        hasher.update(trailer);
     }
-    Some(hex::encode(&hasher.finalize()[..8]))
+    hex::encode(&hasher.finalize()[..8])
 }
 
 /// Serves a package from a complete cache entry, or returns `None` so the

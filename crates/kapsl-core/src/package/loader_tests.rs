@@ -2,7 +2,9 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::{LoaderError, Manifest, PackageLoader};
+    use super::super::{
+        fingerprint_from_parts, package_fingerprint, LoaderError, Manifest, PackageLoader,
+    };
     use crate::HardwareRequirements;
     use flate2::write::GzEncoder;
     use flate2::Compression;
@@ -656,6 +658,141 @@ mod tests {
             served[0]
         );
         assert!(!loader.served_from_cache());
+    }
+
+    // The engine decides whether a wake may reuse unpacked files by comparing
+    // fingerprints, so the fingerprint has to be the name the loader files the
+    // entry under and not a second rule that could drift from it.
+    #[test]
+    fn test_package_fingerprint_names_the_cache_entry_the_loader_uses() {
+        let _guard = env_lock().lock().expect("acquire env lock");
+        clear_model_cache_env();
+
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let cache_dir = tempfile::tempdir().expect("create cache dir");
+        std::env::set_var("KAPSL_MODEL_CACHE_DIR", cache_dir.path());
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at(&package_path, vec![5u8; 2048]);
+
+        let fingerprint = package_fingerprint(&package_path).expect("fingerprint");
+        let loader = PackageLoader::load(&package_path).expect("load package");
+        let entry = loader.get_model_path();
+        let entry_name = entry
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .expect("cache entry name");
+        assert_eq!(entry_name, fingerprint);
+        assert_eq!(
+            package_fingerprint(&package_path).as_deref(),
+            Some(fingerprint.as_str()),
+            "loading must not change the fingerprint of an untouched package"
+        );
+
+        clear_model_cache_env();
+    }
+
+    #[test]
+    fn test_package_fingerprint_changes_for_a_same_size_rewrite_with_mtime_restored() {
+        let package_dir = tempfile::tempdir().expect("create package dir");
+        let package_path = package_dir.path().join("model.aimod");
+        build_package_at_with(&package_path, vec![0x11u8; 4096], Compression::none());
+        let original = std::fs::metadata(&package_path).expect("stat package");
+        let before = package_fingerprint(&package_path).expect("fingerprint");
+
+        build_package_at_with(&package_path, vec![0x22u8; 4096], Compression::none());
+        let rewritten = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&package_path)
+            .expect("reopen package");
+        rewritten
+            .set_modified(original.modified().expect("mtime"))
+            .expect("restore package mtime");
+        drop(rewritten);
+        let after = std::fs::metadata(&package_path).expect("stat rewritten package");
+        assert_eq!(
+            after.len(),
+            original.len(),
+            "test needs a same-size package"
+        );
+        assert_eq!(
+            after.modified().expect("mtime"),
+            original.modified().expect("mtime")
+        );
+
+        assert_ne!(package_fingerprint(&package_path), Some(before));
+    }
+
+    // A change time cannot be forged on a real file, so the trailer is isolated
+    // on the hash itself: every other signal is held fixed.
+    #[test]
+    fn test_fingerprint_differs_when_only_the_gzip_trailer_differs() {
+        let path = Path::new("/models/model.aimod");
+        let identity = Some((42u64, 1_700_000_000i64, 123i64));
+        let key = |trailer| fingerprint_from_parts(path, 4096, 77, identity, trailer);
+
+        let first = key(Some([1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(first, key(Some([1, 2, 3, 4, 5, 6, 7, 8])));
+        assert_ne!(first, key(Some([1, 2, 3, 4, 9, 9, 9, 9])));
+        assert_ne!(
+            first,
+            key(None),
+            "a package that gains or loses a readable trailer is a different package"
+        );
+    }
+
+    #[test]
+    fn test_fingerprint_differs_for_each_signal_on_its_own() {
+        let path = Path::new("/models/model.aimod");
+        let identity = Some((42u64, 1_700_000_000i64, 123i64));
+        let trailer = Some([1u8; 8]);
+        let base = fingerprint_from_parts(path, 4096, 77, identity, trailer);
+
+        assert_ne!(
+            base,
+            fingerprint_from_parts(path, 4097, 77, identity, trailer)
+        );
+        assert_ne!(
+            base,
+            fingerprint_from_parts(path, 4096, 78, identity, trailer)
+        );
+        assert_ne!(
+            base,
+            fingerprint_from_parts(path, 4096, 77, Some((43, 1_700_000_000, 123)), trailer)
+        );
+        assert_ne!(
+            base,
+            fingerprint_from_parts(path, 4096, 77, Some((42, 1_700_000_001, 123)), trailer)
+        );
+        assert_ne!(
+            base,
+            fingerprint_from_parts(path, 4096, 77, Some((42, 1_700_000_000, 124)), trailer)
+        );
+        assert_ne!(
+            base,
+            fingerprint_from_parts(Path::new("/other/model.aimod"), 4096, 77, identity, trailer)
+        );
+    }
+
+    // Short files and files that are not gzip have no trailer to read. They
+    // still get a fingerprint from the other signals, and a file that cannot be
+    // inspected at all has none.
+    #[test]
+    fn test_package_fingerprint_handles_short_and_non_gzip_files() {
+        let package_dir = tempfile::tempdir().expect("create package dir");
+
+        let short = package_dir.path().join("short.aimod");
+        std::fs::write(&short, [0x1f, 0x8b, 0x08]).expect("write short file");
+        assert!(package_fingerprint(&short).is_some());
+
+        let plain = package_dir.path().join("plain.aimod");
+        std::fs::write(&plain, vec![b'x'; 64]).expect("write plain file");
+        assert!(package_fingerprint(&plain).is_some());
+
+        assert_eq!(
+            package_fingerprint(&package_dir.path().join("absent")),
+            None
+        );
     }
 
     // A crashed load leaves some files and no completion record. Matching file
