@@ -186,6 +186,25 @@ pub(crate) fn pack(pack: &PackManifest, prefix: &str, list: &mut Vec<ValidationE
         "memory_behavior.allocation_scope",
         "a scoped device allocator requires memory_behavior.allocation_scope",
     );
+    if let Some(runs) = &pack.concurrent_runs {
+        errors.check(
+            capabilities.concurrent_inference,
+            "concurrent_runs",
+            "only a pack with concurrent_inference has concurrent runs",
+        );
+        if let Some(setting) = &runs.setting {
+            errors.check(
+                is_setting_path(setting),
+                "concurrent_runs.setting",
+                "must be setting names joined by dots",
+            );
+        }
+    }
+    errors.check(
+        !pack.memory.per_run || pack.concurrent_runs.is_some(),
+        "memory.per_run",
+        "memory for each run requires concurrent_runs",
+    );
 
     // Transport.
     errors.check(
@@ -463,6 +482,16 @@ fn is_contract_value(value: &str) -> bool {
         .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && chars
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`
+fn is_setting_path(value: &str) -> bool {
+    value.split('.').all(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    })
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9._/+-]*$`, 1 to 128 characters.

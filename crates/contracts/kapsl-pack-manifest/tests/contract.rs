@@ -394,6 +394,59 @@ fn limits_are_positive() {
 }
 
 #[test]
+fn a_pack_may_say_how_many_runs_it_has_at_once() {
+    let runs = json!({"setting": "tuning.max-sessions", "default_maximum": 4});
+    let mut pack = example("native-pack.json");
+    set(&mut pack, "/concurrent_runs", runs);
+    set(&mut pack, "/memory/per_run", json!(true));
+    let read = PackManifest::from_value(pack.clone()).unwrap();
+    let declared = read.concurrent_runs.as_ref().unwrap();
+    assert_eq!(declared.setting.as_deref(), Some("tuning.max-sessions"));
+    assert_eq!(declared.default_maximum.get(), 4);
+    assert!(read.memory.per_run);
+    assert_eq!(serde_json::to_value(&read).unwrap(), pack);
+
+    // No setting changes the number.
+    set(&mut pack, "/concurrent_runs", json!({"default_maximum": 1}));
+    assert_eq!(check_pack(pack), Vec::<String>::new());
+}
+
+#[test]
+fn concurrent_runs_are_well_formed() {
+    let with = |runs: Value| move |pack: &mut Value| set(pack, "/concurrent_runs", runs);
+    assert_rejected(
+        "native-pack.json",
+        with(json!({"default_maximum": 0})),
+        "concurrent_runs.default_maximum",
+    );
+    assert_rejected(
+        "native-pack.json",
+        with(json!({"setting": "sessions"})),
+        "default_maximum",
+    );
+    for setting in ["", ".sessions", "tuning.", "tuning..sessions", "a b"] {
+        assert_rejected(
+            "native-pack.json",
+            with(json!({"setting": setting, "default_maximum": 4})),
+            "concurrent_runs.setting",
+        );
+    }
+    assert_rejected(
+        "native-pack.json",
+        |pack| {
+            set(pack, "/concurrent_runs", json!({"default_maximum": 4}));
+            set(pack, "/capabilities/concurrent_inference", json!(false));
+        },
+        "only a pack with concurrent_inference",
+    );
+    assert_rejected(
+        "native-pack.json",
+        |pack| set(pack, "/memory/per_run", json!(true)),
+        "memory for each run requires concurrent_runs",
+    );
+}
+
+#[test]
 fn settings_schema_is_an_object() {
     assert_rejected(
         "managed-pack.json",
