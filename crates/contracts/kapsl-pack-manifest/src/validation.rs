@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use crate::{AcceleratorProfile, BackendIndex, ExecutionMode, Installer, KvMode, PackManifest};
+use crate::{AcceleratorProfile, BackendIndex, ExecutionMode, Installer, PackManifest};
 use crate::{BACKEND_DEVICE_ALLOCATION, RUNTIME_ABI, SCHEMA_VERSION};
 
 /// One broken rule.
@@ -313,15 +313,6 @@ pub(crate) fn pack(pack: &PackManifest, prefix: &str, list: &mut Vec<ValidationE
             !matches!(pack.installer, Some(Installer::Bootstrap { .. })),
             "installer",
             "a container pack installs by extracting; it has no bootstrap installer",
-        );
-        // Whether the KV pool's memory handles reach a process in a
-        // container is not verified yet, so a container pack does not take
-        // part.
-        errors.check(
-            !capabilities.kv_participation && pack.kv_mode != Some(KvMode::SharedPool),
-            "capabilities.kv_participation",
-            "a container pack cannot take part in the engine's KV memory yet \
-             (kv_participation, kv_mode \"shared_pool\")",
         );
     }
 
