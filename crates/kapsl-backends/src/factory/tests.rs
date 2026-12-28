@@ -10,7 +10,7 @@ mod tests {
     fn mock_device_info() -> DeviceInfo {
         DeviceInfo {
             cpu_cores: 8,
-            total_memory: 16 * 1024 * 1024 * 1024, // 16GB
+            total_memory: 16 * 1024 * 1024, // 16GB, in KiB
             os_type: "linux".to_string(),
             os_release: "5.15".to_string(),
             has_cuda: true,
