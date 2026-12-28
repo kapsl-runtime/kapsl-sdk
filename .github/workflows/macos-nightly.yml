@@ -1,0 +1,73 @@
+name: Nightly macOS (main)
+
+# The macOS jobs of CI are not required for merging (the hosted macOS runners were not
+# available for weeks). This run keeps the macOS build and tests checked every night on
+# main and keeps one issue open while they fail.
+
+on:
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-macos
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS check and test
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust # zizmor: ignore[self-repository] actionlint does not support `$/` yet.
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check SDK workspace
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Run tests
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Check that GGUF links Metal only with gguf-metal
+        run: bash scripts/test-gguf-metal-opt-in.sh
+
+  report:
+    name: Report the result
+    needs: macos
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.macos.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Nightly macOS run fails on main"
+          number="$(gh issue list --state open --search "$title in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ "$RESULT" = success ]; then
+            [ -z "$number" ] || gh issue close "$number" --comment "The nightly macOS run passed again: $RUN_URL"
+          elif [ -n "$number" ]; then
+            gh issue comment "$number" --body "Nightly macOS run: $RESULT. $RUN_URL"
+          else
+            gh issue create --title "$title" --body "The nightly macOS run on main ended with: $RESULT. $RUN_URL"
+          fi
