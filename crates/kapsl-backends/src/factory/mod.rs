@@ -921,7 +921,8 @@ impl BackendFactory {
     ) -> Result<(), String> {
         // Validation logic for CPU memory
         if let Some(min_mem_mb) = requirements.min_memory_mb {
-            let available_mb = device_info.total_memory / (1024 * 1024);
+            // The probe reports host memory in KiB.
+            let available_mb = device_info.total_memory / 1024;
             if available_mb < min_mem_mb {
                 return Err(format!(
                     "Insufficient memory: need {}MB, have {}MB",
