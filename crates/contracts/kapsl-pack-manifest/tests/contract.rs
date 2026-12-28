@@ -654,20 +654,14 @@ fn container_pack_has_no_bootstrap_installer() {
 }
 
 #[test]
-fn container_pack_has_no_kv_participation_yet() {
+fn a_container_pack_can_take_part_in_kv_memory() {
     for errors in [
         container_with(|p| set(p, "/capabilities/kv_participation", json!(true))),
         container_with(|p| set(p, "/kv_mode", json!("shared_pool"))),
-    ] {
-        assert!(
-            errors.iter().any(|message| message.contains("KV memory")),
-            "{errors:?}"
-        );
-    }
-    assert_eq!(
         container_with(|p| set(p, "/kv_mode", json!("native"))),
-        Vec::<String>::new()
-    );
+    ] {
+        assert_eq!(errors, Vec::<String>::new());
+    }
 }
 
 #[test]
