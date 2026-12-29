@@ -21,6 +21,27 @@ pub(super) fn sequence_needs_kv_after_first(
     max_tokens > 1 && !(end_tokens.contains(first_tok) && min_tokens <= 0)
 }
 
+/// How many of the `max_tokens` a sequence may generate before its context is
+/// full. The last token needs no room: it is never fed back. A sequence that
+/// went on would ask the KV pool for a block past its limit, and that fails
+/// the decode of every sequence in the batch.
+///
+/// `context` is `None` for a model whose memory does not grow with the tokens.
+#[cfg(feature = "gguf")]
+pub(super) fn tokens_until_context_is_full(
+    max_tokens: i32,
+    prompt_tokens: usize,
+    context: Option<u32>,
+) -> i32 {
+    let Some(context) = context else {
+        return max_tokens;
+    };
+    let room = (context as usize)
+        .saturating_sub(prompt_tokens)
+        .saturating_add(1);
+    max_tokens.min(i32::try_from(room).unwrap_or(i32::MAX))
+}
+
 #[cfg(feature = "gguf")]
 pub(super) fn release_sequence_slot(
     ctx: &mut llama_cpp_2::context::LlamaContext,

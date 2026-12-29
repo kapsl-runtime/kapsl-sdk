@@ -9,10 +9,11 @@ use crate::gguf_backend::{
     prune_cancelled_prefill, record_gguf_decode_work_metrics, record_gguf_partial_reuse_metrics,
     record_gguf_token_metrics, release_sequence_slot, report_generation, restore_ssm_state,
     sequence_needs_kv_after_first, snapshot_ssm_session_state, token_piece_bytes,
-    update_gguf_metrics, ActiveSeq, ComputeMemorySlot, ContextMemory, GgufBackendSamplers,
-    GgufEmitResult, GgufEndTokens, GgufRequest, GgufServingConfig, GgufTimingGuard, GgufWeights,
-    PendingPrefill, SsmStateCache, GGUF_THREADS_ENV, GGUF_TIMING_BATCH_BUILD_CALLS,
-    GGUF_TIMING_BATCH_BUILD_US, GGUF_TIMING_DECODE_CALLS, GGUF_TIMING_DECODE_US,
+    tokens_until_context_is_full, update_gguf_metrics, ActiveSeq, ComputeMemorySlot, ContextMemory,
+    GgufBackendSamplers, GgufEmitResult, GgufEndTokens, GgufRequest, GgufServingConfig,
+    GgufTimingGuard, GgufWeights, PendingPrefill, SsmStateCache, GGUF_THREADS_ENV,
+    GGUF_TIMING_BATCH_BUILD_CALLS, GGUF_TIMING_BATCH_BUILD_US, GGUF_TIMING_DECODE_CALLS,
+    GGUF_TIMING_DECODE_US,
 };
 use crate::gguf_sequence_admission::RequestGuard;
 use kapsl_engine_api::{EngineError, EngineMetrics, GenerationFinishReason};
@@ -156,6 +157,9 @@ pub(super) fn run_scheduler(
     // have the block-level prefix cache) and when the flag is off.
     let mut ssm_cache: Option<SsmStateCache> = gguf_ssm_state_cache_config(config);
 
+    // A recurrent state has the same size after any number of tokens.
+    let context_limit = (!model.is_recurrent()).then_some(config.ctx_per_seq);
+
     // seq_id pool: 0..max_concurrent are valid sequence identifiers for the KV cache.
     let mut available_ids: Vec<i32> = (0..config.max_concurrent as i32).rev().collect();
     let mut waiting: VecDeque<GgufRequest> = VecDeque::new();
@@ -293,11 +297,13 @@ pub(super) fn run_scheduler(
                 None => 0,
             };
 
+            let max_tokens =
+                tokens_until_context_is_full(req.max_tokens, req.tokens.len(), context_limit);
             pending.push_back(PendingPrefill {
                 seq_id,
                 tokens: req.tokens,
                 next_token,
-                max_tokens: req.max_tokens,
+                max_tokens,
                 min_tokens: req.min_tokens,
                 session_id: req.session_id,
                 memory_guard,
