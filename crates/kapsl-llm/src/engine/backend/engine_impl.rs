@@ -13,33 +13,43 @@ use crate::sequence::{FinishReason, SequenceGroup};
 use async_stream::stream;
 use async_trait::async_trait;
 use futures::stream::{self, Stream, StreamExt};
+use kapsl_core::OnnxModelBytes;
 use kapsl_engine_api::{
     BatchingPolicy, BinaryTensorPacket, Engine, EngineError, EngineMetrics, ExternalDeviceMemory,
     ExternalDeviceMemoryReport, InferenceRequest, MemoryAllocation, MemoryAllocationClass,
     MemoryAllocationSource, MemoryDomain, MemoryReport, TensorDtype,
 };
-use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use tokio::runtime::RuntimeFlavor;
 use tokio::sync::{mpsc, oneshot};
 
-#[async_trait]
-impl Engine for LLMBackend {
-    fn planned_memory(&self, model_path: &Path) -> Result<MemoryReport, EngineError> {
-        let model_bytes = fs::metadata(model_path)
-            .map_err(|source| EngineError::ModelLoadError {
-                path: model_path.display().to_string(),
-                source: Box::new(source),
-            })?
-            .len() as usize;
+/// What the plan and the report of a loaded model have in common.
+impl LLMBackend {
+    fn loaded_model(&self) -> Option<OnnxModelBytes> {
+        *self.loaded_model.lock().unwrap()
+    }
+
+    fn device_memory_source(&self) -> MemoryAllocationSource {
+        if self.use_env_allocators {
+            MemoryAllocationSource::RuntimeManaged
+        } else {
+            MemoryAllocationSource::BackendManaged
+        }
+    }
+
+    /// The memory of the model itself: its graph in the host, and its weights
+    /// where they run, with a workspace beside them on a device.
+    ///
+    /// ONNX Runtime maps the tensors that are in files beside the graph, so
+    /// the host holds no second copy of those.
+    fn model_memory(&self, model: OnnxModelBytes) -> MemoryReport {
         let mut report = MemoryReport::single(
             format!("{}:host-session", self.external_allocation_id),
             MemoryDomain::Host,
             MemoryAllocationClass::ModelSession,
-            model_bytes,
+            model.graph,
         );
-        let host_kv_backing = planned_host_kv_backing_bytes(model_path, self.kv_blocks_cap);
         let devices = self.cuda_device_ids();
         if devices.is_empty() {
             report.push(MemoryAllocation {
@@ -47,25 +57,12 @@ impl Engine for LLMBackend {
                 domain: MemoryDomain::Host,
                 class: MemoryAllocationClass::PersistentWeights,
                 source: MemoryAllocationSource::BackendManaged,
-                bytes: model_bytes,
+                bytes: model.on_cpu(),
             });
-            report.push(MemoryAllocation {
-                allocation_id: format!("{}:host-kv", self.external_allocation_id),
-                domain: MemoryDomain::Host,
-                class: MemoryAllocationClass::KvCache,
-                source: MemoryAllocationSource::BackendManaged,
-                bytes: host_kv_backing,
-            });
-            return Ok(report);
+            return report;
         }
-
-        let per_device_bytes =
-            model_bytes.saturating_add(devices.len().saturating_sub(1)) / devices.len().max(1);
-        let source = if self.use_env_allocators {
-            MemoryAllocationSource::RuntimeManaged
-        } else {
-            MemoryAllocationSource::BackendManaged
-        };
+        let per_device_bytes = model.stored().div_ceil(devices.len());
+        let source = self.device_memory_source();
         for device_id in devices {
             report.push(MemoryAllocation {
                 allocation_id: self.external_allocation_id.clone(),
@@ -81,6 +78,46 @@ impl Engine for LLMBackend {
                 source,
                 bytes: (per_device_bytes / 4).max(64 * 1024 * 1024),
             });
+        }
+        report
+    }
+
+    /// The weights on each device, for a host that counts device memory
+    /// apart from the reports.
+    fn external_model_memory(&self, model: OnnxModelBytes) -> ExternalDeviceMemoryReport {
+        let devices = self.cuda_device_ids();
+        let per_device_bytes = model.stored().div_ceil(devices.len().max(1));
+        ExternalDeviceMemoryReport {
+            allocations: devices
+                .into_iter()
+                .map(|device_id| ExternalDeviceMemory {
+                    allocation_id: self.external_allocation_id.clone(),
+                    device_id,
+                    bytes: per_device_bytes,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[async_trait]
+impl Engine for LLMBackend {
+    fn planned_memory(&self, model_path: &Path) -> Result<MemoryReport, EngineError> {
+        let mut report = self.model_memory(OnnxModelBytes::read(model_path)?);
+        let host_kv_backing = planned_host_kv_backing_bytes(model_path, self.kv_blocks_cap);
+        let devices = self.cuda_device_ids();
+        if devices.is_empty() {
+            report.push(MemoryAllocation {
+                allocation_id: format!("{}:host-kv", self.external_allocation_id),
+                domain: MemoryDomain::Host,
+                class: MemoryAllocationClass::KvCache,
+                source: MemoryAllocationSource::BackendManaged,
+                bytes: host_kv_backing,
+            });
+            return Ok(report);
+        }
+
+        for device_id in devices {
             report.push(MemoryAllocation {
                 allocation_id: format!("{}:kv", self.external_allocation_id),
                 domain: if self.use_env_allocators {
@@ -89,11 +126,7 @@ impl Engine for LLMBackend {
                     MemoryDomain::Host
                 },
                 class: MemoryAllocationClass::KvCache,
-                source: if self.use_env_allocators {
-                    source
-                } else {
-                    MemoryAllocationSource::BackendManaged
-                },
+                source: self.device_memory_source(),
                 bytes: 0,
             });
         }
@@ -116,99 +149,27 @@ impl Engine for LLMBackend {
         if self.use_env_allocators {
             return Ok(ExternalDeviceMemoryReport::default());
         }
-        let device_ids = self.cuda_device_ids();
-        if device_ids.is_empty() {
+        if self.cuda_device_ids().is_empty() {
             return Ok(ExternalDeviceMemoryReport::default());
         }
-
-        let model_bytes = fs::metadata(model_path)
-            .map_err(|source| EngineError::ModelLoadError {
-                path: model_path.display().to_string(),
-                source: Box::new(source),
-            })?
-            .len() as usize;
-        let per_device_bytes = model_bytes.saturating_add(device_ids.len().saturating_sub(1))
-            / device_ids.len().max(1);
-        Ok(ExternalDeviceMemoryReport {
-            allocations: device_ids
-                .into_iter()
-                .map(|device_id| ExternalDeviceMemory {
-                    allocation_id: self.external_allocation_id.clone(),
-                    device_id,
-                    bytes: per_device_bytes,
-                })
-                .collect(),
-        })
+        Ok(self.external_model_memory(OnnxModelBytes::read(model_path)?))
     }
 
     fn actual_external_device_memory(&self) -> ExternalDeviceMemoryReport {
         if self.use_env_allocators {
             return ExternalDeviceMemoryReport::default();
         }
-        let model_bytes = self.loaded_model_bytes.load(Ordering::Acquire);
-        let devices = self.cuda_device_ids();
-        if model_bytes == 0 || devices.is_empty() {
-            return ExternalDeviceMemoryReport::default();
-        }
-        let per_device_bytes =
-            model_bytes.saturating_add(devices.len().saturating_sub(1)) / devices.len().max(1);
-        ExternalDeviceMemoryReport {
-            allocations: devices
-                .into_iter()
-                .map(|device_id| ExternalDeviceMemory {
-                    allocation_id: self.external_allocation_id.clone(),
-                    device_id,
-                    bytes: per_device_bytes,
-                })
-                .collect(),
-        }
+        self.loaded_model()
+            .map(|model| self.external_model_memory(model))
+            .unwrap_or_default()
     }
 
     fn actual_memory(&self) -> MemoryReport {
-        let model_bytes = self.loaded_model_bytes.load(Ordering::Acquire);
-        if model_bytes == 0 {
+        let Some(model) = self.loaded_model() else {
             return MemoryReport::default();
-        }
-        let mut report = MemoryReport::single(
-            format!("{}:host-session", self.external_allocation_id),
-            MemoryDomain::Host,
-            MemoryAllocationClass::ModelSession,
-            model_bytes,
-        );
+        };
+        let mut report = self.model_memory(model);
         let devices = self.cuda_device_ids();
-        if devices.is_empty() {
-            report.push(MemoryAllocation {
-                allocation_id: format!("{}:host-weights", self.external_allocation_id),
-                domain: MemoryDomain::Host,
-                class: MemoryAllocationClass::PersistentWeights,
-                source: MemoryAllocationSource::BackendManaged,
-                bytes: model_bytes,
-            });
-        } else {
-            let per_device_bytes =
-                model_bytes.saturating_add(devices.len().saturating_sub(1)) / devices.len().max(1);
-            let source = if self.use_env_allocators {
-                MemoryAllocationSource::RuntimeManaged
-            } else {
-                MemoryAllocationSource::BackendManaged
-            };
-            for device_id in devices.iter().copied() {
-                report.push(MemoryAllocation {
-                    allocation_id: self.external_allocation_id.clone(),
-                    domain: MemoryDomain::Cuda { device_id },
-                    class: MemoryAllocationClass::PersistentWeights,
-                    source,
-                    bytes: per_device_bytes,
-                });
-                report.push(MemoryAllocation {
-                    allocation_id: format!("{}:workspace", self.external_allocation_id),
-                    domain: MemoryDomain::Cuda { device_id },
-                    class: MemoryAllocationClass::TransientWorkspace,
-                    source,
-                    bytes: (per_device_bytes / 4).max(64 * 1024 * 1024),
-                });
-            }
-        }
 
         let metrics = self.metrics.lock().unwrap();
         if metrics.kv_cache_host_bytes_retained > 0 || !metrics.kv_cache_device_resident {
@@ -307,12 +268,7 @@ impl Engine for LLMBackend {
 
     async fn load(&mut self, model_path: &Path) -> Result<(), EngineError> {
         log::info!("Starting LLMEngine for model: {}", model_path.display());
-        let loaded_model_bytes = fs::metadata(model_path)
-            .map_err(|source| EngineError::ModelLoadError {
-                path: model_path.display().to_string(),
-                source: Box::new(source),
-            })?
-            .len() as usize;
+        let loaded_model = OnnxModelBytes::read(model_path)?;
 
         let runtime_cfg = load_model_runtime_config(model_path);
         {
@@ -479,8 +435,7 @@ impl Engine for LLMBackend {
             Ok(Ok(_)) => {
                 let mut tx_guard = self.request_tx.write().unwrap();
                 *tx_guard = Some(request_tx);
-                self.loaded_model_bytes
-                    .store(loaded_model_bytes, Ordering::Release);
+                *self.loaded_model.lock().unwrap() = Some(loaded_model);
                 Ok(())
             }
             Ok(Err(e)) => Err(e),
@@ -830,7 +785,7 @@ impl Engine for LLMBackend {
             // A disconnected channel also confirms task teardown after panic.
             let _ = done.recv();
         }
-        self.loaded_model_bytes.store(0, Ordering::Release);
+        *self.loaded_model.lock().unwrap() = None;
     }
 
     fn metrics(&self) -> EngineMetrics {

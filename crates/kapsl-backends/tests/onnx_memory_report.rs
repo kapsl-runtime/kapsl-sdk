@@ -88,6 +88,64 @@ async fn cpu_actual_memory_is_measured_and_differs_from_the_plan() {
     );
 }
 
+/// `matmul.onnx` keeps 1024 bytes of fp32 and 512 bytes of fp16 weights in
+/// `matmul.onnx_data`.
+fn graph_with_external_data() -> (PathBuf, usize) {
+    let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../kapsl-core/tests/fixtures/onnx-external-data/matmul.onnx");
+    let graph = std::fs::metadata(&model).unwrap().len() as usize;
+    (model, graph)
+}
+
+#[tokio::test]
+async fn weights_beside_the_graph_count_on_the_cpu() {
+    let (model, graph) = graph_with_external_data();
+    let mut backend = OnnxBackend::builder()
+        .with_provider(ExecutionProvider::CPU)
+        .build();
+    let plan = backend.planned_memory(&model).expect("plan");
+    // The CPU converts the fp16 weights to fp32.
+    assert_eq!(
+        bytes(&plan, MemoryAllocationClass::ModelSession),
+        Some(graph + 1024 + 2 * 512)
+    );
+
+    backend.load(&model).await.expect("load");
+    let session = bytes(
+        &backend.actual_memory(),
+        MemoryAllocationClass::ModelSession,
+    )
+    .expect("session row");
+    assert!(session >= graph + 1024 + 512, "{session}");
+    backend.unload();
+    assert!(backend.actual_memory().allocations.is_empty());
+}
+
+#[test]
+fn weights_beside_the_graph_count_on_the_device() {
+    let (model, graph) = graph_with_external_data();
+    let backend = OnnxBackend::builder()
+        .with_provider(ExecutionProvider::CUDA)
+        .with_device_id(1)
+        .expect("device id")
+        .build();
+    let plan = backend.planned_memory(&model).expect("plan");
+    assert_eq!(
+        bytes(&plan, MemoryAllocationClass::ModelSession),
+        Some(graph)
+    );
+    let weights: Vec<_> = plan
+        .allocations
+        .iter()
+        .filter(|row| row.class == MemoryAllocationClass::PersistentWeights)
+        .map(|row| (row.domain.clone(), row.bytes))
+        .collect();
+    assert_eq!(
+        weights,
+        [(MemoryDomain::Cuda { device_id: 1 }, graph + 1024 + 512)]
+    );
+}
+
 #[derive(Default)]
 struct FixedMemoryEngine;
 

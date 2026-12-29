@@ -7,14 +7,14 @@ mod tests {
     use crate::prompt_adapter::ChatPromptTemplate;
     use crate::sequence::{FinishReason, SequenceGroupOutput};
     use futures::StreamExt;
+    use kapsl_core::OnnxModelBytes;
     use kapsl_engine_api::{
         BinaryTensorPacket, CancellationToken, Engine, EngineError, InferenceRequest,
-        MemoryAllocationClass, MemoryDomain, RequestMetadata, TensorDtype,
+        MemoryAllocationClass, MemoryDomain, MemoryReport, RequestMetadata, TensorDtype,
     };
     use serde_json::json;
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::Ordering;
+    use std::path::{Path, PathBuf};
     use tokio::sync::mpsc;
 
     fn make_temp_dir(label: &str) -> PathBuf {
@@ -164,9 +164,12 @@ mod tests {
     #[test]
     fn actual_memory_tracks_device_kv_fallback_domain() {
         let backend = LLMBackend::with_device("cuda".to_string(), 2).with_env_allocators(true);
-        backend.loaded_model_bytes.store(1024, Ordering::Release);
+        *backend.loaded_model.lock().unwrap() = Some(OnnxModelBytes {
+            graph: 1024,
+            ..OnnxModelBytes::default()
+        });
 
-        let kv_allocation = |report: kapsl_engine_api::MemoryReport| {
+        let kv_allocation = |report: MemoryReport| {
             report
                 .allocations
                 .into_iter()
@@ -183,6 +186,100 @@ mod tests {
             kv_allocation(backend.actual_memory()).domain,
             MemoryDomain::Cuda { device_id: 2 }
         );
+    }
+
+    /// `matmul.onnx` keeps 1024 bytes of fp32 and 512 bytes of fp16 weights in
+    /// `matmul.onnx_data`.
+    const GRAPH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kapsl-core/tests/fixtures/onnx-external-data/matmul.onnx"
+    );
+
+    /// The bytes of the rows of `class` in `domain`.
+    fn rows(
+        report: &MemoryReport,
+        domain: MemoryDomain,
+        class: MemoryAllocationClass,
+    ) -> Vec<usize> {
+        report
+            .allocations
+            .iter()
+            .filter(|row| row.domain == domain && row.class == class)
+            .map(|row| row.bytes)
+            .collect()
+    }
+
+    #[test]
+    fn weights_beside_the_graph_are_planned_on_the_device() {
+        let graph = fs::metadata(GRAPH).unwrap().len() as usize;
+        let weights = graph + 1024 + 512;
+
+        let backend = LLMBackend::with_device("cuda".to_string(), 2);
+        let device = MemoryDomain::Cuda { device_id: 2 };
+        let plan = backend.planned_memory(Path::new(GRAPH)).unwrap();
+        assert_eq!(
+            rows(&plan, device, MemoryAllocationClass::PersistentWeights),
+            [weights]
+        );
+        assert_eq!(
+            rows(
+                &plan,
+                MemoryDomain::Host,
+                MemoryAllocationClass::ModelSession
+            ),
+            [graph]
+        );
+        let external = backend
+            .planned_external_device_memory(Path::new(GRAPH))
+            .unwrap();
+        assert_eq!(external.allocations.len(), 1);
+        assert_eq!(external.allocations[0].bytes, weights);
+
+        *backend.loaded_model.lock().unwrap() =
+            Some(OnnxModelBytes::read(Path::new(GRAPH)).unwrap());
+        assert_eq!(backend.actual_external_device_memory(), external);
+        assert_eq!(
+            rows(
+                &backend.actual_memory(),
+                MemoryDomain::Cuda { device_id: 2 },
+                MemoryAllocationClass::PersistentWeights
+            ),
+            [weights]
+        );
+    }
+
+    #[tokio::test]
+    async fn weights_beside_the_graph_are_planned_and_reported_on_the_cpu() {
+        let root = make_temp_dir("external_data");
+        let model_path = root.join("matmul.onnx");
+        fs::copy(GRAPH, &model_path).unwrap();
+        fs::copy(
+            Path::new(GRAPH).with_extension("onnx_data"),
+            root.join("matmul.onnx_data"),
+        )
+        .unwrap();
+        tokenizers::Tokenizer::new(tokenizers::models::bpe::BPE::default())
+            .save(root.join("tokenizer.json"), false)
+            .unwrap();
+
+        let graph = fs::metadata(&model_path).unwrap().len() as usize;
+        // The CPU converts the fp16 weights to fp32.
+        let weights = graph + 1024 + 2 * 512;
+        let mut backend = LLMBackend::with_device("cpu".to_string(), 0);
+        let assert_counted = |report: &MemoryReport| {
+            for (class, bytes) in [
+                (MemoryAllocationClass::ModelSession, graph),
+                (MemoryAllocationClass::PersistentWeights, weights),
+            ] {
+                assert_eq!(rows(report, MemoryDomain::Host, class), [bytes]);
+            }
+        };
+        assert_counted(&backend.planned_memory(&model_path).unwrap());
+        assert!(backend.actual_memory().allocations.is_empty());
+        backend.load(&model_path).await.unwrap();
+        assert_counted(&backend.actual_memory());
+        backend.unload();
+        assert!(backend.actual_memory().allocations.is_empty());
     }
 
     #[test]
