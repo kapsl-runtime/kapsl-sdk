@@ -75,7 +75,8 @@ fn compute_buffer_estimate_scales_with_ubatch_and_never_underflows_the_floor() {
 use super::gguf_external_kv_block_count;
 use super::{
     gguf_cpu_threads, gguf_cross_session_prefix_cache_opt_in, gguf_shared_kv_topology,
-    highest_priority_index, planned_gguf_request_kv_bytes, GgufServingConfig,
+    highest_priority_index, planned_gguf_request_kv_bytes, tokens_until_context_is_full,
+    GgufServingConfig,
 };
 #[cfg(feature = "gguf-external-kv")]
 use super::{GgufExternalKvPool, GgufExternalKvPoolGeometry};
@@ -270,6 +271,20 @@ fn highest_priority_index_prefers_lowest_value_then_earliest() {
 
     // All equal → front (pure FIFO fallback).
     assert_eq!(highest_priority_index([5u8, 5, 5]), Some(0));
+}
+
+#[test]
+fn generation_stops_where_the_context_is_full() {
+    // 10 prompt tokens leave 90 free positions, and the last token is never
+    // fed back.
+    assert_eq!(tokens_until_context_is_full(500, 10, Some(100)), 91);
+    assert_eq!(tokens_until_context_is_full(91, 10, Some(100)), 91);
+    assert_eq!(tokens_until_context_is_full(20, 10, Some(100)), 20);
+    // A prompt that fills the context still gets its first token.
+    assert_eq!(tokens_until_context_is_full(500, 100, Some(100)), 1);
+    assert_eq!(tokens_until_context_is_full(0, 10, Some(100)), 0);
+    // A recurrent state does not grow with the tokens.
+    assert_eq!(tokens_until_context_is_full(500, 10, None), 500);
 }
 
 #[test]
