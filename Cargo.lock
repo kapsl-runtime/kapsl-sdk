@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llm"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-stream",
