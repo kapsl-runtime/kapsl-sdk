@@ -135,6 +135,7 @@ impl OnnxBackendBuilder {
             session: Arc::new(RwLock::new(None)),
             bucket_sessions: Arc::new(RwLock::new(BucketSessionState::default())),
             model_path: Arc::new(RwLock::new(None)),
+            loaded_model: Arc::new(RwLock::new(None)),
             provider: self.provider,
             optimization_level: level_value,
             device_id: self.device_id,

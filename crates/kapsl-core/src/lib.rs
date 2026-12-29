@@ -6,6 +6,8 @@ pub mod loader;
 pub mod model_contract;
 #[path = "model/registry.rs"]
 pub mod model_registry;
+#[path = "model/onnx_bytes.rs"]
+pub mod onnx_bytes;
 #[path = "provider/pack.rs"]
 pub mod provider_pack;
 #[path = "provider/policy.rs"]
@@ -20,6 +22,7 @@ pub use loader::{
 };
 pub use model_contract::ModelContract;
 pub use model_registry::{ModelInfo, ModelRegistry, ModelStatus};
+pub use onnx_bytes::OnnxModelBytes;
 pub use provider_pack::{
     accelerator_provider_pack_installed, AcceleratorProviderPack, ALLOW_UNMANAGED_PROVIDERS_ENV,
     PROVIDER_PATH_ENV,

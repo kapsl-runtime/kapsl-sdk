@@ -1915,7 +1915,7 @@ version = "0.3.0"
 
 [[package]]
 name = "kapsl-backends"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "flate2",
  "fs2",
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "kapsl-llm"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "async-stream",

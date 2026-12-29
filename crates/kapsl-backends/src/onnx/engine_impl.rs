@@ -8,6 +8,7 @@ use crate::onnx::{
     ModelMetadata, OnnxBackend, ONNX_MAX_MICRO_BATCH,
 };
 use async_trait::async_trait;
+use kapsl_core::OnnxModelBytes;
 use kapsl_engine_api::{
     BinaryTensorPacket, Engine, EngineError, EngineModelInfo, ExternalDeviceMemoryReport,
     InferenceRequest, MemoryAllocation, MemoryAllocationClass, MemoryAllocationSource,
@@ -20,21 +21,35 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-#[async_trait]
-impl Engine for OnnxBackend {
-    fn planned_memory(&self, model_path: &Path) -> Result<MemoryReport, EngineError> {
-        let model_bytes = std::fs::metadata(model_path)
-            .map_err(|source| EngineError::ModelLoadError {
-                path: model_path.display().to_string(),
-                source: Box::new(source),
-            })?
-            .len() as usize;
+impl OnnxBackend {
+    /// What one session holds in the host once `model` is loaded.
+    fn host_bytes(&self, model: OnnxModelBytes) -> usize {
+        match self.provider {
+            ExecutionProvider::CPU | ExecutionProvider::CoreML => model.stored(),
+            // ONNX Runtime maps the tensors in files beside the graph and
+            // copies them to the device.
+            _ => model.graph,
+        }
+    }
+
+    /// The workspace of a model whose runs have not been measured.
+    fn workspace_bytes(model: OnnxModelBytes) -> usize {
+        (model.stored() / 4).max(64 * 1024 * 1024)
+    }
+
+    fn plan(&self, model: OnnxModelBytes) -> MemoryReport {
         let sessions = self.session_pool_size();
+        let session_bytes = match self.provider {
+            // The first run converts the fp16 weights. In a loaded session that
+            // is measured, as growth of its arena.
+            ExecutionProvider::CPU => model.on_cpu(),
+            _ => self.host_bytes(model),
+        };
         let mut report = MemoryReport::single(
             format!("{}:host-session", self.external_allocation_id),
             MemoryDomain::Host,
             MemoryAllocationClass::ModelSession,
-            model_bytes.saturating_mul(sessions),
+            session_bytes.saturating_mul(sessions),
         );
 
         let (domain, source) = match self.provider {
@@ -48,7 +63,7 @@ impl Engine for OnnxBackend {
                     MemoryAllocationSource::RuntimeManaged
                 },
             ),
-            ExecutionProvider::CPU => return Ok(report),
+            ExecutionProvider::CPU => return report,
             ExecutionProvider::CoreML => {
                 // CoreML on Apple silicon runs in unified memory: count it
                 // where it lives. Elsewhere the placement is unknown.
@@ -63,9 +78,9 @@ impl Engine for OnnxBackend {
                     domain,
                     class: MemoryAllocationClass::TransientWorkspace,
                     source: MemoryAllocationSource::BackendManaged,
-                    bytes: (model_bytes / 4).max(64 * 1024 * 1024),
+                    bytes: Self::workspace_bytes(model),
                 });
-                return Ok(report);
+                return report;
             }
             provider => (
                 MemoryDomain::Provider {
@@ -80,16 +95,23 @@ impl Engine for OnnxBackend {
             domain: domain.clone(),
             class: MemoryAllocationClass::PersistentWeights,
             source,
-            bytes: model_bytes.saturating_mul(sessions),
+            bytes: model.stored().saturating_mul(sessions),
         });
         report.push(MemoryAllocation {
             allocation_id: format!("{}:workspace", self.external_allocation_id),
             domain,
             class: MemoryAllocationClass::TransientWorkspace,
             source,
-            bytes: (model_bytes / 4).max(64 * 1024 * 1024),
+            bytes: Self::workspace_bytes(model),
         });
-        Ok(report)
+        report
+    }
+}
+
+#[async_trait]
+impl Engine for OnnxBackend {
+    fn planned_memory(&self, model_path: &Path) -> Result<MemoryReport, EngineError> {
+        Ok(self.plan(OnnxModelBytes::read(model_path)?))
     }
 
     fn planned_external_device_memory(
@@ -99,16 +121,11 @@ impl Engine for OnnxBackend {
         if !self.uses_external_cuda_memory() {
             return Ok(ExternalDeviceMemoryReport::default());
         }
-        let model_bytes = std::fs::metadata(model_path)
-            .map_err(|source| EngineError::ModelLoadError {
-                path: model_path.display().to_string(),
-                source: Box::new(source),
-            })?
-            .len() as usize;
+        let model = OnnxModelBytes::read(model_path)?;
         Ok(ExternalDeviceMemoryReport::single(
             self.external_allocation_id.clone(),
             self.device_id as usize,
-            model_bytes.saturating_mul(self.session_pool_size()),
+            model.stored().saturating_mul(self.session_pool_size()),
         ))
     }
 
@@ -135,6 +152,7 @@ impl Engine for OnnxBackend {
             self.session_pool_size()
         );
 
+        let model = OnnxModelBytes::read(model_path)?;
         let session = self.create_session(model_path, opt_level)?;
 
         log::info!("Model Inputs:");
@@ -212,6 +230,9 @@ impl Engine for OnnxBackend {
 
         if let Ok(mut model_path_guard) = self.model_path.write() {
             *model_path_guard = Some(model_path.to_path_buf());
+        }
+        if let Ok(mut loaded_model) = self.loaded_model.write() {
+            *loaded_model = Some(model);
         }
         if let Ok(mut bucket_guard) = self.bucket_sessions.write() {
             bucket_guard.primary_bucket_key = None;
@@ -351,23 +372,18 @@ impl Engine for OnnxBackend {
     }
 
     fn actual_memory(&self) -> MemoryReport {
-        let model_path = self.model_path.read().ok().and_then(|path| path.clone());
-        let Some(path) = model_path.as_deref() else {
+        let Some(model) = self.loaded_model.read().ok().and_then(|model| *model) else {
             return MemoryReport::default();
         };
-        let Ok(plan) = self.planned_memory(path) else {
-            return MemoryReport::default();
-        };
-        let model_bytes = std::fs::metadata(path).map_or(0, |meta| meta.len() as usize);
         self.refresh_idle_sessions();
         measured_report(
             &self.external_allocation_id,
             &self.memory_placement(),
             &self
                 .meter
-                .totals(model_bytes, (model_bytes / 4).max(64 * 1024 * 1024)),
+                .totals(self.host_bytes(model), Self::workspace_bytes(model)),
             self.pool_usage(),
-            &plan,
+            &self.plan(model),
         )
     }
 
@@ -542,6 +558,9 @@ impl Engine for OnnxBackend {
         }
         if let Ok(mut model_path_guard) = self.model_path.write() {
             *model_path_guard = None;
+        }
+        if let Ok(mut loaded_model) = self.loaded_model.write() {
+            *loaded_model = None;
         }
         if let Ok(mut meta_guard) = self.metadata.write() {
             *meta_guard = None;

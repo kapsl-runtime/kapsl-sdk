@@ -1,6 +1,7 @@
 use crate::memory_measure::{
     creation_tracker, process_resident_bytes, MemoryMeter, Placement, PoolUsage,
 };
+use kapsl_core::OnnxModelBytes;
 use kapsl_engine_api::{
     BinaryTensorPacket, Engine, EngineError, EngineMetrics, InferenceRequest, TensorDtype,
 };
@@ -74,6 +75,8 @@ pub struct OnnxBackend {
     session: Arc<RwLock<Option<Arc<SessionPool>>>>,
     bucket_sessions: Arc<RwLock<BucketSessionState>>,
     model_path: Arc<RwLock<Option<PathBuf>>>,
+    /// The bytes of the model while one is loaded.
+    loaded_model: Arc<RwLock<Option<OnnxModelBytes>>>,
     provider: ExecutionProvider,
     optimization_level: u8,
     device_id: i32,

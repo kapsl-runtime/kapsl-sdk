@@ -11,6 +11,7 @@ use crate::llm_metrics::LLMMetrics;
 use crate::onnx_session::OnnxSessionConfigurator;
 use crate::sequence::SequenceGroup;
 use futures::stream;
+use kapsl_core::OnnxModelBytes;
 use kapsl_engine_api::{BinaryTensorPacket, Engine, EngineError, EngineStream, InferenceRequest};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -79,7 +80,8 @@ pub struct LLMBackend {
     /// task ends (drops), so the runtime can fully deregister the dead engine.
     on_engine_death: Option<Arc<dyn Fn(u32) + Send + Sync>>,
     external_allocation_id: String,
-    loaded_model_bytes: AtomicUsize,
+    /// The bytes of the model while one is loaded.
+    loaded_model: Mutex<Option<OnnxModelBytes>>,
 }
 
 /// RAII guard that returns a token reservation to `GlobalKvScheduler` when
@@ -142,7 +144,7 @@ impl LLMBackend {
                 "llm-ort:{}",
                 NEXT_LLM_EXTERNAL_ALLOCATION_ID.fetch_add(1, Ordering::Relaxed)
             ),
-            loaded_model_bytes: AtomicUsize::new(0),
+            loaded_model: Mutex::new(None),
         }
     }
 
