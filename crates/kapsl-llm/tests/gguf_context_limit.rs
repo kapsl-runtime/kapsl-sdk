@@ -71,4 +71,8 @@ async fn a_chat_that_fills_its_context_ends_with_length_and_the_others_go_on() {
     let room = (CONTEXT - long.prompt_tokens) as u32;
     let fits = generate(&backend, room).expect("a chat that fits");
     assert_eq!(fits.completion_tokens, u64::from(room));
+
+    // Waits for the scheduler thread. Left running, it can crash the process
+    // while llama.cpp is torn down at exit.
+    backend.unload();
 }
